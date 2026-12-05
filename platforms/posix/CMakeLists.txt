@@ -3,6 +3,9 @@ if (POLICY CMP0069)
   cmake_policy(SET CMP0069 NEW)
 endif()
 project (usipy_test)
+# Opt-in libFuzzer/OSS-Fuzz SIP receive-path harness (see fuzz/).
+# Default OFF: the regular build is unchanged.
+option (USIPY_FUZZ "Build SIP receive-path libFuzzer harness targets" OFF)
 find_package (Threads)
 include (CheckIPOSupported)
 include (CheckSymbolExists)
@@ -72,14 +75,21 @@ set(POSIX_TARGETS
   ua_cli
 )
 
+if (USIPY_FUZZ)
+  # The fuzz harness lives outside the platforms/posix source tree, so the
+  # out-of-tree source needs an explicit binary directory.
+  get_filename_component(USIPY_FUZZ_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../fuzz" ABSOLUTE
+  )
+  add_subdirectory(${USIPY_FUZZ_SOURCE_DIR} fuzz)
+endif()
+
 foreach(target ${POSIX_TARGETS})
   set_property(TARGET ${target} PROPERTY C_STANDARD 11)
-  target_compile_options(${target} PRIVATE
-    -march=native
-    -O2
-    -g3
-    -fvisibility=hidden
-  )
+  if (NOT USIPY_FUZZ)
+    target_compile_options(${target} PRIVATE -march=native -O2 -g3)
+  endif()
+  target_compile_options(${target} PRIVATE -fvisibility=hidden)
   set_target_properties(${target} PROPERTIES
     C_VISIBILITY_PRESET hidden
   )
@@ -110,11 +120,17 @@ add_test(NAME basic COMMAND
 add_test(NAME usipy_test_uac COMMAND usipy_test_uac)
 add_test(NAME usipy_test_ua COMMAND usipy_test_ua)
 
-check_ipo_supported(RESULT USIPY_POSIX_IPO_SUPPORTED OUTPUT USIPY_POSIX_IPO_OUTPUT LANGUAGES C)
-if (USIPY_POSIX_IPO_SUPPORTED)
-  foreach(target ${POSIX_TARGETS})
-    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-  endforeach()
+if (USIPY_FUZZ)
+  # The libFuzzer harness links a C++ runtime against the C static library;
+  # keep the mixed link simple by skipping LTO in fuzz builds only.
+  message(STATUS "IPO/LTO disabled: USIPY_FUZZ=ON (mixed C/C++ libFuzzer link)")
 else()
-  message(STATUS "IPO/LTO disabled for POSIX targets: ${USIPY_POSIX_IPO_OUTPUT}")
+  check_ipo_supported(RESULT USIPY_POSIX_IPO_SUPPORTED OUTPUT USIPY_POSIX_IPO_OUTPUT LANGUAGES C)
+  if (USIPY_POSIX_IPO_SUPPORTED)
+    foreach(target ${POSIX_TARGETS})
+      set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endforeach()
+  else()
+    message(STATUS "IPO/LTO disabled for POSIX targets: ${USIPY_POSIX_IPO_OUTPUT}")
+  endif()
 endif()
