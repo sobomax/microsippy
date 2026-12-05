@@ -1254,6 +1254,10 @@ usipy_sip_tm_handle_incoming_request(const struct usipy_sip_tm_handle_incoming_i
     USIPY_DASSERT(tidp != NULL);
 
     tm = inp->tm;
+    /* RFC 3261 8.1.1.5: the CSeq method must match the request line. */
+    if (tidp->cseq->method->cantype != msg->sline.parsed.rl.method->cantype) {
+        return (USIPY_SIP_TM_ERR_BADMSG);
+    }
     if (msg->sline.parsed.rl.method->cantype == USIPY_SIP_METHOD_ACK &&
       usipy_sip_tm_find_uas_ack_transaction(tm, msg, tidp, &tx_index) == 0) {
         struct usipy_sip_tm_txi *tp = &tm->transactions[tx_index];

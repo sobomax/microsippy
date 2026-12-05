@@ -1536,6 +1536,54 @@ test_uas_invite_error_no_ack_timeout(void)
 }
 
 static void
+test_uas_cseq_method_mismatch(void)
+{
+    static const char req[] =
+      "CANCEL sip:bob@192.0.2.55 SIP/2.0\r\n"
+      "Via: SIP/2.0/UDP 198.51.100.10:5060;branch=z9hG4bKmismatch\r\n"
+      "From: <sip:alice@example.com>;tag=1\r\n"
+      "To: <sip:bob@example.com>\r\n"
+      "Call-ID: mismatch@198.51.100.10\r\n"
+      "CSeq: 1 OPTIONS\r\n"
+      "Content-Length: 0\r\n\r\n";
+    struct usipy_sip_tm_ctor_params tm_ctorp = {0};
+    struct usipy_sip_tm_handle_incoming_in hin = {
+      .timers = &(struct usipy_sip_tm_timer_policy){
+        .t1_ms = 50, .t2_ms = 200, .t4_ms = 400,
+      },
+      .peer = &(struct usipy_sip_tm_addr){
+        .af = AF_INET,
+        .port = 5060,
+        .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+        .host = (struct usipy_str)USIPY_2STR("198.51.100.10"),
+      },
+      .local = &(struct usipy_sip_tm_addr){
+        .af = AF_INET,
+        .port = 5060,
+        .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+        .host = (struct usipy_str)USIPY_2STR("192.0.2.55"),
+      },
+      .buf = req,
+      .len = sizeof(req) - 1,
+    };
+    struct usipy_sip_tm_handle_incoming_out hout;
+    int sock = bind_loopback_udp();
+
+    tm_ctorp.sock = sock;
+    tm_ctorp.transport = USIPY_SIP_TM_TRANSPORT_UDP;
+    tm_ctorp.max_transactions = 2;
+    hin.tm = usipy_sip_tm_ctor(&tm_ctorp);
+    assert(hin.tm != NULL);
+    hin.now_ms = 100;
+    /* Request-line method differs from CSeq method: must be rejected. */
+    ASSERT_CALL_EQ(usipy_sip_tm_handle_incoming(&hin, &hout),
+      USIPY_SIP_TM_ERR_BADMSG);
+    assert(hout.error == USIPY_SIP_TM_ERR_BADMSG);
+    usipy_sip_tm_dtor(hin.tm);
+    close(sock);
+}
+
+static void
 test_uas_invite_cancel_default(void)
 {
     static const char scenario[] = "UAS INVITE -> CANCEL -> 200 CANCEL + default 487";
@@ -3205,6 +3253,7 @@ main(void)
     test_uas_options_retransmit();
     test_uas_invite_error_ack();
     test_uas_invite_error_no_ack_timeout();
+    test_uas_cseq_method_mismatch();
     test_uas_invite_cancel_default();
     test_uas_invite_cancel_callback();
     rval = fprintf(stdout, "\n-- REGISTER auth/retransmit --\n");
