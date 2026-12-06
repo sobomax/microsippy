@@ -16,10 +16,12 @@
 #include "usipy_sip_hdr_cseq.h"
 #include "usipy_sip_hdr_db.h"
 #include "usipy_sip_hdr_nameaddr.h"
+#include "usipy_sip_hdr_onetoken.h"
 #include "usipy_sip_hdr_via.h"
 #include "usipy_sip_method_db.h"
 #include "usipy_sip_res.h"
 #include "usipy_sip_tid.h"
+#include "usipy_sip_uri.h"
 #include "usipy_tvpair.h"
 #include "usipy_tm_uac.h"
 
@@ -303,6 +305,71 @@ test_register_expires_helpers(void)
     assert(expires == 300);
 
     usipy_sip_msg_dtor(msg);
+}
+
+/*
+ * An empty usipy_str, USIPY_STR_NULL's NULL pointer and all, has no
+ * delimiter in it: the splits say so rather than give memchr() the NULL
+ * (UBSan's nonnull-attribute check). A URI that ends at its '@' leaves one
+ * to split for its host.
+ */
+static void
+test_str_split_empty(void)
+{
+    const struct usipy_str null = USIPY_STR_NULL;
+    struct usipy_str iter, y, z, w;
+    char heapbuf[512];
+    size_t cpts[2];
+    struct usipy_msg_heap heap;
+
+    ASSERT_CALL_EQ(usipy_str_split(&null, ':', &y, &z), -1);
+    ASSERT_CALL_EQ(usipy_str_split3(&null, ':', &y, &z, &w), -1);
+    iter = null;
+    ASSERT_CALL_EQ(usipy_str_split_elem(&iter, ';', &y), -1);
+    iter = null;
+    ASSERT_CALL_EQ(usipy_str_split_elem_nlws(&iter, ';', &y), -1);
+
+    usipy_msg_heap_init(&heap, heapbuf, sizeof(heapbuf), cpts,
+      sizeof(cpts) / sizeof(cpts[0]));
+    assert(usipy_sip_uri_parse(&heap,
+      &(const struct usipy_str)USIPY_2STR("sip:alice@")) == NULL);
+}
+
+/* A one-token header of an empty value builds to nothing */
+static void
+test_1token_build_empty(void)
+{
+    const struct usipy_str null = USIPY_STR_NULL;
+    union usipy_sip_hdr_parsed up;
+    char buf[8];
+
+    up = (union usipy_sip_hdr_parsed){.generic = &null};
+    ASSERT_CALL_EQ(usipy_sip_hdr_1token_build(&up, buf, sizeof(buf)), 0);
+}
+
+/*
+ * A name-addr of no addr-spec (a To of ";sip:alice@host>", say) has its
+ * addr-spec as USIPY_STR_NULL: the build appends that as nothing rather
+ * than give memcpy() the NULL (UBSan's nonnull-attribute check).
+ */
+static void
+test_nameaddr_build_empty(void)
+{
+    static const char expect[] = "<>;sip:alice@127.0.0.1>";
+    union usipy_sip_hdr_parsed up;
+    char heapbuf[512], buf[64];
+    size_t cpts[2];
+    struct usipy_msg_heap heap;
+
+    usipy_msg_heap_init(&heap, heapbuf, sizeof(heapbuf), cpts,
+      sizeof(cpts) / sizeof(cpts[0]));
+    up = usipy_sip_hdr_nameaddr_parse(&heap,
+      &(const struct usipy_str)USIPY_2STR(";sip:alice@127.0.0.1>"));
+    assert(up.contact != NULL);
+    assert(up.contact->addr_spec.l == 0);
+    ASSERT_CALL_EQ(usipy_sip_hdr_nameaddr_build(&up, buf, sizeof(buf)),
+      (int)sizeof(expect) - 1);
+    assert(memcmp(buf, expect, sizeof(expect) - 1) == 0);
 }
 
 static void
@@ -1318,6 +1385,104 @@ test_uas_options_retransmit(void)
     assert(txp->state == USIPY_SIP_TM_STATE_TERMINATED);
 
     usipy_sip_msg_dtor(reqp);
+    usipy_sip_tm_dtor(tm);
+    close(sock);
+}
+
+/*
+ * A Via of empty elements (",,,"), which the Via parser leaves as
+ * USIPY_STR_NULL, is copied into the response as nothing rather than
+ * given to memcpy() (UBSan's nonnull-attribute check).
+ */
+static void
+test_uas_via_empty_elements(void)
+{
+    static const char scenario[] = "UAS OPTIONS, Via of empty elements -> 200";
+    static const char raw[] =
+      "OPTIONS sip:service@example.test SIP/2.0\r\n"
+      "Via: SIP/2.0/UDP 198.51.100.10:5060;branch=z9hG4bK-uas-ve-1,,,"
+      "SIP/2.0/UDP 192.0.2.1;branch=z9hG4bK-uas-ve-2\r\n"
+      "From: <sip:alice@example.test>;tag=caller1\r\n"
+      "To: <sip:service@example.test>\r\n"
+      "Call-ID: uas-ve-1@example.test\r\n"
+      "CSeq: 1 OPTIONS\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n";
+    struct uas_cbarg carg = {
+      .tx_index = USIPY_SIP_TM_TX_INDEX_NONE,
+      .scenario = scenario,
+      .response_status = usipy_sip_res_ok,
+      .response = {
+        .status = &carg.response_status,
+      },
+    };
+    struct invite_send_arg sarg = {.scenario = scenario};
+    struct usipy_sip_tm_callbacks tm_callbacks = {
+      .arg = &carg,
+      .incoming_request = uas_incoming_request,
+    };
+    struct usipy_sip_tm_ctor_params tm_ctorp = {0};
+    struct usipy_sip_tm_run_in rin = {0};
+    struct usipy_sip_tm_run_out rout;
+    struct usipy_sip_tm_handle_incoming_in hin = {
+      .timers = &(struct usipy_sip_tm_timer_policy){
+        .t1_ms = 50,
+        .t2_ms = 200,
+      },
+      .peer = &(struct usipy_sip_tm_addr){
+        .af = AF_INET,
+        .port = 5060,
+        .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+        .host = (struct usipy_str)USIPY_2STR("198.51.100.10"),
+      },
+      .local = &(struct usipy_sip_tm_addr){
+        .af = AF_INET,
+        .port = 5060,
+        .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+        .host = (struct usipy_str)USIPY_2STR("192.0.2.55"),
+      },
+    };
+    struct usipy_sip_tm_handle_incoming_out hout;
+    struct usipy_msg_parse_err perr = USIPY_MSG_PARSE_ERR_init;
+    const struct usipy_sip_tm_tx *txp;
+    struct usipy_sip_tm *tm;
+    struct usipy_msg *respp;
+    int sock;
+
+    invite_print_banner(scenario);
+    sock = bind_loopback_udp();
+    tm_ctorp.sock = sock;
+    tm_ctorp.transport = USIPY_SIP_TM_TRANSPORT_UDP;
+    tm_ctorp.max_transactions = 2;
+    tm_ctorp.callbacks = &tm_callbacks;
+    tm = usipy_sip_tm_ctor(&tm_ctorp);
+    assert(tm != NULL);
+    carg.tm = tm;
+
+    rin.tm = tm;
+    rin.send_to = invite_send_to;
+    rin.send_to_arg = &sarg;
+
+    hin.tm = tm;
+    hin.now_ms = 100;
+    hin.buf = raw;
+    hin.len = sizeof(raw) - 1;
+    ASSERT_CALL_EQ(usipy_sip_tm_handle_incoming(&hin, &hout), USIPY_SIP_TM_OK);
+    assert(hout.error == USIPY_SIP_TM_OK);
+    assert(hout.match_kind == USIPY_SIP_TM_MATCH_NEW);
+    assert(carg.nrequests == 1);
+
+    invite_run_step(&sarg, &rin, &rout, 100);
+    assert(sarg.nsent == 1);
+    txp = usipy_sip_tm_get_transaction(tm, carg.tx_index);
+    assert(txp != NULL);
+    respp = usipy_sip_msg_ctor_fromwire(txp->common.outbound.raw.s.ro,
+      txp->common.outbound.raw.l, &perr);
+    assert(respp != NULL);
+    assert(respp->kind == USIPY_SIP_MSG_RES);
+    assert(respp->sline.parsed.sl.status.code == 200);
+    usipy_sip_msg_dtor(respp);
+
     usipy_sip_tm_dtor(tm);
     close(sock);
 }
@@ -3224,6 +3389,9 @@ main(void)
     int sock, rval;
 
     test_gen_auth_hf();
+    test_str_split_empty();
+    test_1token_build_empty();
+    test_nameaddr_build_empty();
     test_register_expires_helpers();
     test_invite_pr_timeout();
     test_invite_runtime_after_retry();
@@ -3251,6 +3419,7 @@ main(void)
     }
     test_invite_fr_timeout_auto_cancel();
     test_uas_options_retransmit();
+    test_uas_via_empty_elements();
     test_uas_invite_error_ack();
     test_uas_invite_error_no_ack_timeout();
     test_uas_cseq_method_mismatch();
