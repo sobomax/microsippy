@@ -387,6 +387,66 @@ test_str_split_empty(void)
       &(const struct usipy_str)USIPY_2STR("sip:alice@")) == NULL);
 }
 
+/*
+ * A URI's host may be an IPv6reference, its brackets and all, with a port
+ * after it or none.
+ */
+static void
+test_uri_ipv6_reference(void)
+{
+    static const char *const bad[] = {"sip:alice@[2001:db8::1",
+      "sip:alice@[2001:db8::1]5070", "sip:alice@[2001:db8::1]:",
+      "sip:alice@[2001:db8::1]:0", "sip:alice@[2001:db8::1]:65536"};
+    char heapbuf[1024];
+    size_t cpts[4];
+    struct usipy_msg_heap heap;
+    const struct usipy_sip_uri *up;
+    char buf[128];
+    static const char full[] = "sip:alice@[2001:db8::1]:5070;transport=udp";
+
+    usipy_msg_heap_init(&heap, heapbuf, sizeof(heapbuf), cpts,
+      sizeof(cpts) / sizeof(cpts[0]));
+    up = usipy_sip_uri_parse(&heap,
+      &(const struct usipy_str)USIPY_2STR("sip:alice@[2001:db8::1]:5070;transport=udp"));
+    assert(up != NULL);
+    assert(usipy_str_eq(&up->user, &(const struct usipy_str)USIPY_2STR("alice")));
+    assert(usipy_str_eq(&up->host,
+      &(const struct usipy_str)USIPY_2STR("[2001:db8::1]")));
+    assert(up->port == 5070);
+    assert(up->nparams == 1);
+    ASSERT_CALL_EQ(usipy_sip_uri_build(up, buf, sizeof(buf)), (int)sizeof(full) - 1);
+    assert(memcmp(buf, full, sizeof(full) - 1) == 0);
+    up = usipy_sip_uri_parse(&heap, &(const struct usipy_str)USIPY_2STR("sip:[::1]"));
+    assert(up != NULL);
+    assert(usipy_str_eq(&up->host, &(const struct usipy_str)USIPY_2STR("[::1]")));
+    assert(up->port == 0 && up->user.l == 0);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(usipy_sip_uri_parse(&heap, &(const struct usipy_str){
+          .s.ro = bad[i], .l = strlen(bad[i])}) == NULL);
+    }
+}
+
+/*
+ * A URI's host is not empty: a ':' right after the '@', with a port or
+ * none, is not a URI
+ */
+static void
+test_uri_empty_host(void)
+{
+    static const char *const bad[] = {"sip:alice@:5060", "sip:alice@:"};
+    char heapbuf[1024];
+    size_t cpts[4];
+    struct usipy_msg_heap heap;
+
+    usipy_msg_heap_init(&heap, heapbuf, sizeof(heapbuf), cpts,
+      sizeof(cpts) / sizeof(cpts[0]));
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        const struct usipy_str in = {.s.ro = bad[i], .l = strlen(bad[i])};
+
+        assert(usipy_sip_uri_parse(&heap, &in) == NULL);
+    }
+}
+
 /* A one-token header of an empty value builds to nothing */
 static void
 test_1token_build_empty(void)
@@ -3528,6 +3588,8 @@ main(void)
 
     test_gen_auth_hf();
     test_str_split_empty();
+    test_uri_ipv6_reference();
+    test_uri_empty_host();
     test_1token_build_empty();
     test_nameaddr_build_empty();
     test_hdr_db_lookup_unknown();
