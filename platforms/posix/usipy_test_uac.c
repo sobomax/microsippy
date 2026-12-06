@@ -344,6 +344,10 @@ test_hdr_db_lookup_unknown(void)
     }
     hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR("cseq"));
     assert(hdep != NULL && hdep->cantype == USIPY_HF_CSEQ);
+    /* Longer than the hash's shift goes (UBSan's shift check) */
+    hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR(
+      "X-A-Header-Name-Longer-Than-32-Bytes"));
+    assert(hdep != NULL && hdep->cantype == USIPY_HF_generic);
 
     msg = usipy_sip_msg_ctor_fromwire(msgbuf, sizeof(msgbuf) - 1, &perr);
     assert(msg != NULL);
