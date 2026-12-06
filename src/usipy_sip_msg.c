@@ -399,6 +399,53 @@ usipy_sip_msg_get_tid(struct usipy_msg *mp, struct usipy_sip_tid *tp)
     return (0);
 }
 
+/*
+ * The URI of the first header of hf_type, a name-addr's, parsed into the
+ * message's heap.
+ */
+static int
+usipy_sip_msg_get_nameaddr_uri(struct usipy_msg *mp, int hf_type,
+  const struct usipy_sip_uri **upp)
+{
+    const struct usipy_sip_hdr_nameaddr *nap;
+    struct usipy_sip_uri *up;
+
+    USIPY_DASSERT(mp != NULL);
+    USIPY_DASSERT(upp != NULL);
+
+    if (usipy_sip_msg_parse_hdrs(mp, USIPY_HFT_MASK(hf_type), 1) != 0)
+        return (-1);
+    for (unsigned int i = 0; i < mp->nhdrs; i++) {
+        const struct usipy_sip_hdr *shp = &mp->hdrs[i];
+
+        if (shp->hf_type->cantype != hf_type)
+            continue;
+        nap = (hf_type == USIPY_HF_TO) ? shp->parsed.to : shp->parsed.from;
+        if (nap == NULL)
+            return (-1);
+        up = usipy_sip_uri_parse(&mp->heap, &nap->addr_spec);
+        if (up == NULL)
+            return (-1);
+        *upp = up;
+        return (0);
+    }
+    return (-1);
+}
+
+int
+usipy_sip_msg_get_from_uri(struct usipy_msg *mp, const struct usipy_sip_uri **upp)
+{
+
+    return (usipy_sip_msg_get_nameaddr_uri(mp, USIPY_HF_FROM, upp));
+}
+
+int
+usipy_sip_msg_get_to_uri(struct usipy_msg *mp, const struct usipy_sip_uri **upp)
+{
+
+    return (usipy_sip_msg_get_nameaddr_uri(mp, USIPY_HF_TO, upp));
+}
+
 static int
 usipy_sip_msg_build_cb(void *arg, char *buf, size_t len)
 {

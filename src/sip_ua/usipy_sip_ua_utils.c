@@ -1,6 +1,7 @@
 #include <stddef.h>
 
 #include "public/usipy_sip_msg.h"
+#include "public/usipy_sip_register.h"
 #include "public/usipy_sip_ua_utils.h"
 #include "public/usipy_str.h"
 #include "usipy_debug.h"
@@ -129,7 +130,8 @@ usipy_sip_register_handle_response(struct usipy_sip_register_state *statep,
     statep->registering = 0;
     statep->auth_retry_started = 0;
     if (scode < 300) {
-        if (usipy_tm_uac_extract_register_expires(msg, usernamep,
+        /* Only to parse its headers, which the message caches */
+        if (usipy_sip_register_res_expires((struct usipy_msg *)msg, usernamep,
               &statep->expires, NULL) != 0 ||
           usipy_sip_ua_schedule_refresh(statep->expires, now_ms,
             &statep->next_refresh_at_ms) != 0) {

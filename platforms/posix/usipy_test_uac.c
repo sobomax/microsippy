@@ -9,6 +9,8 @@
 #include <string.h>
 
 #include "public/microsippy.h"
+#include "public/usipy_sip_register.h"
+#include "public/usipy_sip_tm_utils.h"
 #include "external/mackron_md5/md5.h"
 #include "usipy_sip_hdr.h"
 #include "usipy_sip_hdr_auth.h"
@@ -292,18 +294,36 @@ test_register_expires_helpers(void)
       USIPY_HFT_MASK(USIPY_HF_CONTACT), 0, contact_hdrs), 0);
     assert(contact_hdrs->nhdrs == 2);
 
-    ASSERT_CALL_EQ(usipy_tm_uac_extract_register_expires(msg, &alice, &expires,
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
       NULL), 0);
     assert(expires == 120);
 
-    ASSERT_CALL_EQ(usipy_tm_uac_extract_register_expires(msg, &bob, &expires,
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &bob, &expires,
       NULL), 0);
     assert(expires == 300);
 
-    ASSERT_CALL_EQ(usipy_tm_uac_extract_register_expires(msg, &carol, &expires,
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires,
       NULL), 0);
     assert(expires == 300);
 
+    usipy_sip_msg_dtor(msg);
+
+    /* An Expires it can't parse: the response's not to be taken */
+    static const char badmsg[] =
+      "SIP/2.0 200 OK\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-b\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-1@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "Contact: <sip:alice@example.test>;expires=120\r\n"
+      "Expires: soon\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n";
+    msg = usipy_sip_msg_ctor_fromwire(badmsg, sizeof(badmsg) - 1, &perr);
+    assert(msg != NULL);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
+      NULL), -1);
     usipy_sip_msg_dtor(msg);
 }
 
@@ -344,6 +364,9 @@ test_hdr_db_lookup_unknown(void)
     }
     hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR("cseq"));
     assert(hdep != NULL && hdep->cantype == USIPY_HF_CSEQ);
+    /* Of the hash's own toid slot, not a neighbour's */
+    hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR("Min-Expires"));
+    assert(hdep != NULL && hdep->cantype == USIPY_HF_MINEXPIRES);
     /* Longer than the hash's shift goes (UBSan's shift check) */
     hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR(
       "X-A-Header-Name-Longer-Than-32-Bytes"));
@@ -353,7 +376,7 @@ test_hdr_db_lookup_unknown(void)
     assert(msg != NULL);
     ASSERT_CALL_EQ(usipy_sip_msg_get_tid(msg, &tid), 0);
     assert(tid.cseq->val == 1);
-    ASSERT_CALL_EQ(usipy_tm_uac_extract_register_expires(msg, &alice, &expires,
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
       &contactp), 0);
     assert(expires == 120 && contactp != NULL);
     usipy_sip_msg_dtor(msg);
@@ -562,9 +585,9 @@ str_eq(const struct usipy_str *a, const struct usipy_str *b)
 static void
 test_production_id_policy(void)
 {
-    struct usipy_tm_uac_production_ids ids;
+    struct usipy_sip_tm_production_ids ids;
     struct usipy_sip_tm_id_policy id_policy = {
-      .cb = usipy_tm_uac_production_id_policy,
+      .cb = usipy_sip_tm_production_id_policy,
       .arg = &ids,
     };
     const struct usipy_str reg_call_id = USIPY_2STR("reg-1@example.test");
@@ -598,7 +621,7 @@ test_production_id_policy(void)
     size_t tx_index[4];
     struct usipy_sip_tm *tm;
 
-    ASSERT_CALL_EQ(usipy_tm_uac_production_ids_init(&ids), 0);
+    ASSERT_CALL_EQ(usipy_sip_tm_production_ids_init(&ids), 0);
     tm_ctorp.sock = bind_loopback_udp();
     tm = usipy_sip_tm_ctor(&tm_ctorp);
     assert(tm != NULL);

@@ -771,7 +771,7 @@ int
 main(int argc, char **argv)
 {
     enum ua_cli_id_mode id_mode = UA_CLI_ID_PRODUCTION;
-    struct usipy_tm_uac_production_ids production_ids = {0};
+    struct usipy_sip_tm_production_ids production_ids = {0};
     struct ua_cli_ctx ctx = {
       .sock = -1,
       .max_transactions = 32,
@@ -906,13 +906,13 @@ main(int argc, char **argv)
         goto done;
     }
     if (id_mode == UA_CLI_ID_PRODUCTION) {
-        if (usipy_tm_uac_production_ids_init(&production_ids) != 0) {
+        if (usipy_sip_tm_production_ids_init(&production_ids) != 0) {
             fprintf(stderr, "unable to initialize production identifiers\n");
             exit_reason = "id-init";
             goto done;
         }
         tm_id_policy.arg = &production_ids;
-        tm_id_policy.cb = usipy_tm_uac_production_id_policy;
+        tm_id_policy.cb = usipy_sip_tm_production_id_policy;
         ctx.call_id = production_ids.call_id_s;
     } else {
         blen = snprintf(debug_call_id, sizeof(debug_call_id), "ua-1@%s", server_ip);

@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "public/usipy_sip_tm_utils.h"
 #include "public/usipy_sip_ua_utils.h"
 #include "usipy_tm_uac.h"
 #include "usipy_tm_uac_cli.h"
@@ -91,7 +92,7 @@ int
 main(int argc, char **argv)
 {
     enum usipy_register_cli_id_mode id_mode = USIPY_REGISTER_CLI_ID_PRODUCTION;
-    struct usipy_tm_uac_production_ids production_ids = {0};
+    struct usipy_sip_tm_production_ids production_ids = {0};
     struct usipy_sip_tm_id_policy tm_id_policy = {0};
     struct usipy_sip_tm_ctor_params tm_ctorp = {
       .transport = USIPY_SIP_TM_TRANSPORT_UDP,
@@ -206,12 +207,12 @@ main(int argc, char **argv)
         goto done;
     }
     if (id_mode == USIPY_REGISTER_CLI_ID_PRODUCTION) {
-        if (usipy_tm_uac_production_ids_init(&production_ids) != 0) {
+        if (usipy_sip_tm_production_ids_init(&production_ids) != 0) {
             fprintf(stderr, "unable to initialize production identifiers\n");
             goto done;
         }
         tm_id_policy.arg = &production_ids;
-        tm_id_policy.cb = usipy_tm_uac_production_id_policy;
+        tm_id_policy.cb = usipy_sip_tm_production_id_policy;
         call_id = production_ids.call_id_s;
     } else {
         blen = snprintf(debug_call_id, sizeof(debug_call_id), "reg-1@%s", server_ip);

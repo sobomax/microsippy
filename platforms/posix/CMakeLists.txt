@@ -32,9 +32,11 @@ target_include_directories(usipy_test_ua PUBLIC
 )
 target_include_directories(usipy_register_cli PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+  ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_include_directories(ua_cli PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+  ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_include_directories(microsippy PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
