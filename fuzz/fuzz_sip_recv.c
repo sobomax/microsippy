@@ -27,6 +27,16 @@
  *     provides main(); OSS-Fuzz ships it as fuzz_sip_recv)
  *   - into usipy_fuzz_sip_recv_smoke, alongside fuzz_sip_recv_smoke.c,
  *     which feeds fixed local files only.
+ *
+ * With FUZZ_SIP_RECV_REGISTRAR defined (usipy_fuzz_sip_registrar and its
+ * smoke driver) the TM has a registrar (usipy_sip_registrar.h) answering
+ * the REGISTERs, with a table of its own for each input. Every REGISTER's
+ * answer is checked against the table: an error leaves it as it was, a
+ * 200 leaves it consistent. After each record the TM is run, its
+ * responses built and handed to a callback that sends nothing, and its
+ * terminated transactions reaped. A record with FUZZ_SIP_REC_F_LATER in
+ * its flags arrives an hour after the one before it, so that bindings
+ * expire and are reaped.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -40,8 +50,131 @@
 
 #include "fuzz_sip_recv.h"
 
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+#include "public/usipy_sip_registrar.h"
+#include "public/usipy_sip_tm_utils.h"
+#include "usipy_sip_method_db.h"
+#endif
+
 void (*fuzz_sip_recv_observe)(const struct fuzz_sip_dispatch *);
 struct fuzz_sip_recv_stats fuzz_sip_recv_last;
+
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+/* Fewer than two addresses of record's worth, so that the table fills */
+#define FUZZ_REGISTRAR_NBINDINGS 12
+#define FUZZ_REGISTRAR_NTX       4
+#define FUZZ_REGISTRAR_LATER_MS  (3601 * 1000)
+
+#define FUZZ_REQUIRE(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "%s:%d: registrar check failed: %s\n", __FILE__, \
+          __LINE__, #cond); \
+        abort(); \
+    } \
+} while (0)
+
+struct fuzz_registrar {
+    struct usipy_sip_registrar reg;
+    struct usipy_sip_registrar_callbacks cbs;
+    struct usipy_sip_registrar_binding bindings[FUZZ_REGISTRAR_NBINDINGS];
+    struct usipy_sip_registrar_binding before[FUZZ_REGISTRAR_NBINDINGS];
+    size_t nchanged;
+};
+
+static void
+fuzz_registrar_changed(void *arg, const struct usipy_sip_registrar_binding *bp)
+{
+    struct fuzz_registrar *frp = arg;
+
+    FUZZ_REQUIRE(bp >= frp->bindings &&
+      bp < frp->bindings + FUZZ_REGISTRAR_NBINDINGS && bp->valid);
+    frp->nchanged++;
+}
+
+/* The table after a 200: each binding live, of a bound size, and once */
+static void
+fuzz_registrar_check_table(const struct fuzz_registrar *frp, uint64_t now_ms)
+{
+
+    for (size_t i = 0; i < FUZZ_REGISTRAR_NBINDINGS; i++) {
+        const struct usipy_sip_registrar_binding *bp = &frp->bindings[i];
+        const struct usipy_str aor = {.s.ro = bp->aor, .l = bp->aor_len};
+        const struct usipy_sip_registrar_binding *obp;
+        struct usipy_sip_tm_addr target;
+        size_t naor = 0;
+
+        if (!bp->valid)
+            continue;
+        FUZZ_REQUIRE(bp->expires_at_ms > now_ms);
+        FUZZ_REQUIRE(bp->aor_len > 0 && bp->aor_len <= sizeof(bp->aor));
+        FUZZ_REQUIRE(bp->contact_len > 0 && bp->contact_len <= sizeof(bp->contact));
+        /* A name has no host (it isn't resolved), an address its own bytes */
+        if (bp->target.af == AF_UNSPEC) {
+            FUZZ_REQUIRE(bp->target.host_len == 0);
+            FUZZ_REQUIRE(usipy_sip_registrar_binding_target(bp, &target) == -1);
+        } else {
+            FUZZ_REQUIRE(bp->target.host_len > 0 &&
+              bp->target.host_len < sizeof(bp->target.host));
+            FUZZ_REQUIRE(usipy_sip_registrar_binding_target(bp, &target) == 0);
+            FUZZ_REQUIRE(target.host.s.ro == bp->target.host &&
+              target.host.l == bp->target.host_len);
+        }
+        for (obp = usipy_sip_registrar_find(&frp->reg, &aor, NULL); obp != NULL;
+          obp = usipy_sip_registrar_find(&frp->reg, &aor, obp)) {
+            naor++;
+            FUZZ_REQUIRE(obp == bp || obp->contact_len != bp->contact_len ||
+              memcmp(obp->contact, bp->contact, bp->contact_len) != 0);
+        }
+        FUZZ_REQUIRE(naor <= USIPY_SIP_REGISTRAR_AOR_BINDINGS);
+    }
+}
+
+static void
+fuzz_registrar_request(void *arg, const struct usipy_sip_tm_handle_incoming_in *hin,
+  const struct usipy_msg *msg)
+{
+    struct fuzz_registrar *frp = arg;
+    const struct usipy_sip_tm_tx *txp;
+    size_t tx_index;
+    int rval;
+
+    if (msg->sline.parsed.rl.method->cantype != USIPY_SIP_METHOD_REGISTER)
+        return;
+    fuzz_sip_recv_last.nregister++;
+    /* What the handler reaps first, so that the rest is its REGISTER's */
+    usipy_sip_registrar_reap(&frp->reg, hin->now_ms);
+    memcpy(frp->before, frp->bindings, sizeof(frp->before));
+    frp->nchanged = 0;
+    rval = usipy_sip_registrar_handle(&frp->reg, hin->tm, hin, (struct usipy_msg *)msg,
+      &tx_index);
+    txp = usipy_sip_tm_get_transaction(hin->tm, tx_index);
+    if (rval == USIPY_SIP_TM_OK) {
+        FUZZ_REQUIRE(txp != NULL && txp->role == USIPY_SIP_TM_ROLE_UAS);
+        FUZZ_REQUIRE(txp->role_data.uas.last_status_code >= 200);
+    }
+    if (rval != USIPY_SIP_TM_OK || txp->role_data.uas.last_status_code != 200) {
+        /* Not stored: the table as it was */
+        FUZZ_REQUIRE(frp->nchanged == 0);
+        FUZZ_REQUIRE(memcmp(frp->before, frp->bindings, sizeof(frp->before)) == 0);
+        return;
+    }
+    fuzz_sip_recv_last.nregister_ok++;
+    fuzz_registrar_check_table(frp, hin->now_ms);
+}
+
+static int
+fuzz_registrar_send_to(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
+  const struct usipy_sip_tm_outbound *outp)
+{
+
+    (void)arg;
+    (void)tx_index;
+    (void)txp;
+    FUZZ_REQUIRE(outp->raw.l > 0);
+    fuzz_sip_recv_last.nsent++;
+    return (0);
+}
+#endif
 
 /*
  * Same framing as rfz_get_chunk(): the record length minus one is the sum
@@ -118,11 +251,25 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         .host = {.s.ro = "0.0.0.0", .l = 7},
     };
     static const char empty[1];
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+    static struct fuzz_registrar fr;
+    const struct usipy_sip_tm_callbacks tm_cbs = {
+        .arg = &fr,
+        .incoming_request = fuzz_registrar_request,
+    };
+    const struct usipy_sip_tm_ctor_params tm_ctorp = {
+        .sock = fuzz_tm_sock(),
+        .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+        .max_transactions = FUZZ_REGISTRAR_NTX,
+        .callbacks = &tm_cbs,
+    };
+#else
     const struct usipy_sip_tm_ctor_params tm_ctorp = {
         .sock = fuzz_tm_sock(),
         .transport = USIPY_SIP_TM_TRANSPORT_UDP,
         .max_transactions = 2,
     };
+#endif
     struct fuzz_sip_chunk chunk = {.rem_size = size, .rem_data = data};
     struct usipy_sip_tm *tm;
     uint64_t now_ms = 1000;
@@ -131,6 +278,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(&fuzz_sip_recv_last, '\0', sizeof(fuzz_sip_recv_last));
     if (size == 0)
         return (0);
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+    memset(&fr, '\0', sizeof(fr));
+    fr.cbs = (struct usipy_sip_registrar_callbacks){.arg = &fr,
+      .bound = fuzz_registrar_changed, .unbound = fuzz_registrar_changed};
+    fr.reg = (struct usipy_sip_registrar){.bindings = fr.bindings,
+      .nbindings = FUZZ_REGISTRAR_NBINDINGS, .max_expires = 7200,
+      .min_expires = 60, .callbacks = &fr.cbs};
+#endif
     tm = usipy_sip_tm_ctor(&tm_ctorp);
     if (tm == NULL) {
         fprintf(stderr, "usipy_sip_tm_ctor failed\n");
@@ -163,6 +318,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             memcpy(pkt, chunk.data + hlen, plen);
         }
 
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+        if ((chunk.data[0] & FUZZ_SIP_REC_F_LATER) != 0)
+            now_ms += FUZZ_REGISTRAR_LATER_MS;
+#endif
         memset(&hin, '\0', sizeof(hin));
         hin.now_ms = now_ms++;
         hin.tm = tm;
@@ -186,6 +345,19 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
             fuzz_sip_recv_observe(&ev);
         }
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+        {
+            struct usipy_sip_tm_run_in rin = {
+                .now_ms = hin.now_ms,
+                .tm = tm,
+                .send_to = fuzz_registrar_send_to,
+            };
+            struct usipy_sip_tm_run_out rout;
+
+            usipy_sip_tm_run(&rin, &rout);
+            usipy_sip_tm_reap_terminated(tm);
+        }
+#endif
         free(pkt);
         index++;
     } while (chunk.rem_size > 1);

@@ -1,11 +1,20 @@
 add_executable(usipy_fuzz_sip_recv fuzz_sip_recv.c)
 add_executable(usipy_fuzz_sip_recv_smoke fuzz_sip_recv_smoke.c fuzz_sip_recv.c)
-foreach(target usipy_fuzz_sip_recv usipy_fuzz_sip_recv_smoke)
+# The same harness, with a registrar answering the REGISTERs
+add_executable(usipy_fuzz_sip_registrar fuzz_sip_recv.c)
+add_executable(usipy_fuzz_sip_registrar_smoke fuzz_sip_recv_smoke.c fuzz_sip_recv.c)
+set(fuzz_targets usipy_fuzz_sip_recv usipy_fuzz_sip_recv_smoke
+  usipy_fuzz_sip_registrar usipy_fuzz_sip_registrar_smoke)
+foreach(target ${fuzz_targets})
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
   target_link_libraries(${target} PRIVATE microsippy)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 endforeach()
-set_target_properties(usipy_fuzz_sip_recv PROPERTIES LINKER_LANGUAGE CXX)
+foreach(target usipy_fuzz_sip_registrar usipy_fuzz_sip_registrar_smoke)
+  target_compile_definitions(${target} PRIVATE FUZZ_SIP_RECV_REGISTRAR=1)
+endforeach()
+set_target_properties(usipy_fuzz_sip_recv usipy_fuzz_sip_registrar PROPERTIES
+  LINKER_LANGUAGE CXX)
 
 if (DEFINED ENV{LIB_FUZZING_ENGINE})
   # OSS-Fuzz supplies instrumentation via the compiler environment.
@@ -15,7 +24,7 @@ else()
   set(USIPY_FUZZ_ENGINE fuzzer CACHE STRING "Clang fuzz engine for local builds")
   set(engine "-fsanitize=${USIPY_FUZZ_ENGINE}")
   set(instrument "-fsanitize=${USIPY_FUZZ_SANITIZERS},fuzzer-no-link")
-  foreach(target ${POSIX_TARGETS} usipy_fuzz_sip_recv usipy_fuzz_sip_recv_smoke)
+  foreach(target ${POSIX_TARGETS} ${fuzz_targets})
     target_compile_options(${target} PRIVATE "${instrument}")
     if (NOT target STREQUAL "microsippy")
       target_link_options(${target} PRIVATE "-fsanitize=${USIPY_FUZZ_SANITIZERS}")
@@ -24,3 +33,4 @@ else()
 endif()
 # Static engine archives must follow the harness and the code under test.
 target_link_libraries(usipy_fuzz_sip_recv PRIVATE ${engine})
+target_link_libraries(usipy_fuzz_sip_registrar PRIVATE ${engine})

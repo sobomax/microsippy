@@ -18,6 +18,7 @@ TEST_BIG_ENDIAN(IS_BIG_ENDIAN)
 add_executable(usipy_test "usipy_test.c" "usipy_stdout_watch.c")
 add_executable(usipy_test_uac "usipy_test_uac.c" "usipy_tm_uac.c")
 add_executable(usipy_test_ua "usipy_test_ua.c")
+add_executable(usipy_test_registrar "usipy_test_registrar.c")
 add_executable(usipy_register_cli "usipy_register_cli.c" "usipy_tm_uac.c" "usipy_tm_uac_cli.c")
 add_executable(ua_cli "ua_cli.c" "usipy_tm_uac.c" "usipy_tm_uac_cli.c")
 add_subdirectory(../../src microsippy)
@@ -26,6 +27,10 @@ target_include_directories(usipy_test PUBLIC
 )
 target_include_directories(usipy_test_uac PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+)
+target_include_directories(usipy_test_registrar PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+  ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_include_directories(usipy_test_ua PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src
@@ -61,6 +66,9 @@ target_link_libraries(usipy_test_uac PRIVATE
 target_link_libraries(usipy_test_ua PRIVATE
   microsippy
 )
+target_link_libraries(usipy_test_registrar PRIVATE
+  microsippy
+)
 target_link_libraries(usipy_register_cli PRIVATE
   microsippy
 )
@@ -73,6 +81,7 @@ set(POSIX_TARGETS
   usipy_test
   usipy_test_uac
   usipy_test_ua
+  usipy_test_registrar
   usipy_register_cli
   ua_cli
 )
@@ -102,6 +111,7 @@ IF (IS_BIG_ENDIAN)
     target_compile_definitions(usipy_test PRIVATE -DUSIPY_BIGENDIAN=1)
     target_compile_definitions(usipy_test_uac PRIVATE -DUSIPY_BIGENDIAN=1)
     target_compile_definitions(usipy_test_ua PRIVATE -DUSIPY_BIGENDIAN=1)
+    target_compile_definitions(usipy_test_registrar PRIVATE -DUSIPY_BIGENDIAN=1)
     target_compile_definitions(usipy_register_cli PRIVATE -DUSIPY_BIGENDIAN=1)
     target_compile_definitions(ua_cli PRIVATE -DUSIPY_BIGENDIAN=1)
 ELSE (IS_BIG_ENDIAN)
@@ -109,6 +119,7 @@ ELSE (IS_BIG_ENDIAN)
     target_compile_definitions(usipy_test PRIVATE -DUSIPY_BIGENDIAN=0)
     target_compile_definitions(usipy_test_uac PRIVATE -DUSIPY_BIGENDIAN=0)
     target_compile_definitions(usipy_test_ua PRIVATE -DUSIPY_BIGENDIAN=0)
+    target_compile_definitions(usipy_test_registrar PRIVATE -DUSIPY_BIGENDIAN=0)
     target_compile_definitions(usipy_register_cli PRIVATE -DUSIPY_BIGENDIAN=0)
     target_compile_definitions(ua_cli PRIVATE -DUSIPY_BIGENDIAN=0)
 ENDIF (IS_BIG_ENDIAN)
@@ -121,6 +132,7 @@ add_test(NAME basic COMMAND
 )
 add_test(NAME usipy_test_uac COMMAND usipy_test_uac)
 add_test(NAME usipy_test_ua COMMAND usipy_test_ua)
+add_test(NAME usipy_test_registrar COMMAND usipy_test_registrar)
 
 if (USIPY_FUZZ)
   # The libFuzzer harness links a C++ runtime against the C static library;

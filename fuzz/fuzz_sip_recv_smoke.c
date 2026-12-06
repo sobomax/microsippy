@@ -36,12 +36,16 @@ struct peer {
     int v6;
     const char *host;
     uint16_t port;
+    int later;			/* FUZZ_SIP_REC_F_LATER */
 };
 
 static const struct peer peers[2] = {
-    {0, "192.0.2.10", 5060},
-    {1, "2001:db8::20", 5070},
+    {0, "192.0.2.10", 5060, 0},
+    {1, "2001:db8::20", 5070, 0},
 };
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+static const struct peer later_peer = {0, "192.0.2.10", 5060, 1};
+#endif
 
 struct rec {
     const struct peer *peer;
@@ -173,7 +177,8 @@ add_record(struct stream *s, const struct peer *pp, const uint8_t *payload,
         put(s, "\xff", 1);
     hdr[0] = (uint8_t)n;
     put(s, hdr, 1);
-    hdr[0] = pp->v6 ? FUZZ_SIP_REC_F_IPV6 : 0;
+    hdr[0] = (pp->v6 ? FUZZ_SIP_REC_F_IPV6 : 0) |
+      (pp->later ? FUZZ_SIP_REC_F_LATER : 0);
     if (inet_pton(pp->v6 ? AF_INET6 : AF_INET, pp->host, hdr + 1) != 1)
         die("bad peer %s", pp->host);
     hdr[1 + alen] = (uint8_t)(pp->port >> 8);
@@ -389,6 +394,27 @@ main(int argc, char **argv)
     fprintf(stderr, "smoke: multi.stream (%zu records, %zu bytes, one TM):\n",
       multi.nrecs, multi.len);
     run_whole("multi.stream", &multi, 1);
+#ifdef FUZZ_SIP_RECV_REGISTRAR
+    fprintf(stderr, "smoke: registrar: %zu REGISTERs, %zu answered 200, "
+      "%zu messages built\n", fuzz_sip_recv_last.nregister,
+      fuzz_sip_recv_last.nregister_ok, fuzz_sip_recv_last.nsent);
+    if (fuzz_sip_recv_last.nregister_ok == 0 ||
+      fuzz_sip_recv_last.nsent < fuzz_sip_recv_last.nregister)
+        die("multi.stream: no REGISTER answered 200, or not all answered");
+    {
+        struct stream later = {0};
+
+        /* The first file again, an hour on: its bindings reaped first */
+        for (size_t i = 0; i < multi.nrecs; i++)
+            add_record(&later, multi.recs[i].peer, multi.recs[i].payload,
+              multi.recs[i].len);
+        add_record(&later, &later_peer, multi.recs[0].payload,
+          multi.recs[0].len);
+        run_whole("later.stream", &later, 0);
+        save(outdir, "later.stream", &later);
+        stream_free(&later);
+    }
+#endif
     save(outdir, "multi.stream", &multi);
     run_prefixes("multi.stream", &multi);
     run_limits();
