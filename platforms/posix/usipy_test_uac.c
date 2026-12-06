@@ -308,6 +308,54 @@ test_register_expires_helpers(void)
 }
 
 /*
+ * A header of a name not in the db is a generic one, whichever of the db's
+ * its name's hash is that of: these are of CSeq's, Contact's, To's and
+ * RAck's. Ahead of the real ones, they'd be taken for them.
+ */
+static void
+test_hdr_db_lookup_unknown(void)
+{
+    static const char *const unknown[] = {"Event", "MIME-Version",
+      "Identity", "Path"};
+    static const char msgbuf[] =
+      "REGISTER sip:example.test SIP/2.0\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-a\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>\r\n"
+      "Call-ID: reg-1@example.test\r\n"
+      "Event: registration\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "MIME-Version: 1.0\r\n"
+      "Contact: <sip:alice@example.test>;expires=120\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n";
+    struct usipy_msg_parse_err perr = USIPY_MSG_PARSE_ERR_init;
+    const struct usipy_hdr_db_entr *hdep;
+    const struct usipy_sip_hdr_nameaddr *contactp;
+    const struct usipy_str alice = USIPY_2STR("alice");
+    struct usipy_sip_tid tid;
+    struct usipy_msg *msg;
+    unsigned int expires = 0;
+
+    for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+        hdep = usipy_hdr_db_lookup(&(const struct usipy_str){
+          .s.ro = unknown[i], .l = strlen(unknown[i])});
+        assert(hdep != NULL && hdep->cantype == USIPY_HF_generic);
+    }
+    hdep = usipy_hdr_db_lookup(&(const struct usipy_str)USIPY_2STR("cseq"));
+    assert(hdep != NULL && hdep->cantype == USIPY_HF_CSEQ);
+
+    msg = usipy_sip_msg_ctor_fromwire(msgbuf, sizeof(msgbuf) - 1, &perr);
+    assert(msg != NULL);
+    ASSERT_CALL_EQ(usipy_sip_msg_get_tid(msg, &tid), 0);
+    assert(tid.cseq->val == 1);
+    ASSERT_CALL_EQ(usipy_tm_uac_extract_register_expires(msg, &alice, &expires,
+      &contactp), 0);
+    assert(expires == 120 && contactp != NULL);
+    usipy_sip_msg_dtor(msg);
+}
+
+/*
  * An empty usipy_str, USIPY_STR_NULL's NULL pointer and all, has no
  * delimiter in it: the splits say so rather than give memchr() the NULL
  * (UBSan's nonnull-attribute check). A URI that ends at its '@' leaves one
@@ -3392,6 +3440,7 @@ main(void)
     test_str_split_empty();
     test_1token_build_empty();
     test_nameaddr_build_empty();
+    test_hdr_db_lookup_unknown();
     test_register_expires_helpers();
     test_invite_pr_timeout();
     test_invite_runtime_after_retry();

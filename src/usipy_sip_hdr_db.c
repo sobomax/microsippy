@@ -227,7 +227,7 @@ usipy_hdr_db_lookup(const struct usipy_str *hname)
     r = &usipy_hdr_db[hid];
     if (hid != USIPY_HF_generic) {
         if (r->name.l != hname->l || turbo_casebcmp(r->name.s.ro, hname->s.ro, hname->l) != 0) {
-            hid = USIPY_HF_generic;
+            r = &usipy_hdr_db[USIPY_HF_generic];
         }
     }
     return (r);
