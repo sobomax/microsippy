@@ -458,6 +458,92 @@ bind_loopback_udp(void)
     return (sock);
 }
 
+static int
+str_eq(const struct usipy_str *a, const struct usipy_str *b)
+{
+
+    return (a->l == b->l && memcmp(a->s.ro, b->s.ro, a->l) == 0);
+}
+
+/*
+ * The production id policy gives each transaction a branch of its own
+ * (RFC 3261 8.1.1.7), and each request outside a dialog a From tag and a
+ * Call-ID of its own (8.1.1.3, 8.1.1.4), a REGISTER refresh's Call-ID
+ * staying that of the caller.
+ */
+static void
+test_production_id_policy(void)
+{
+    struct usipy_tm_uac_production_ids ids;
+    struct usipy_sip_tm_id_policy id_policy = {
+      .cb = usipy_tm_uac_production_id_policy,
+      .arg = &ids,
+    };
+    const struct usipy_str reg_call_id = USIPY_2STR("reg-1@example.test");
+    struct usipy_sip_tm_request_id reqid = {
+      .cseq = 1,
+      .method_type = USIPY_SIP_METHOD_REGISTER,
+    };
+    struct usipy_sip_tm_new_uac_tr_params tp = {
+      .request_id = &reqid,
+      .request_target = &(struct usipy_sip_tm_request_target){
+        .request_uri = &(struct usipy_str)USIPY_2STR("sip:registrar.example.test"),
+        .target = &(struct usipy_sip_tm_addr){
+          .af = AF_INET,
+          .port = 5060,
+          .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+          .host = (struct usipy_str)USIPY_2STR("127.0.0.1"),
+        },
+      },
+      .parties_by_username = &(struct usipy_sip_tm_request_parties){
+        .contact = &(struct usipy_str)USIPY_2STR("alice"),
+        .from = &(struct usipy_str)USIPY_2STR("alice"),
+        .to = &(struct usipy_str)USIPY_2STR("alice"),
+      },
+    };
+    struct usipy_sip_tm_ctor_params tm_ctorp = {
+      .transport = USIPY_SIP_TM_TRANSPORT_UDP,
+      .max_transactions = 4,
+      .id_policy = &id_policy,
+    };
+    const struct usipy_sip_tm_tx *txp[4];
+    size_t tx_index[4];
+    struct usipy_sip_tm *tm;
+
+    ASSERT_CALL_EQ(usipy_tm_uac_production_ids_init(&ids), 0);
+    tm_ctorp.sock = bind_loopback_udp();
+    tm = usipy_sip_tm_ctor(&tm_ctorp);
+    assert(tm != NULL);
+    /* A REGISTER and its refresh (or its retry with credentials) */
+    reqid.call_id = &reg_call_id;
+    ASSERT_CALL_EQ(usipy_sip_tm_new_uac_tr(tm, &tp, &tx_index[0]), USIPY_SIP_TM_OK);
+    reqid.cseq = 2;
+    ASSERT_CALL_EQ(usipy_sip_tm_new_uac_tr(tm, &tp, &tx_index[1]), USIPY_SIP_TM_OK);
+    /* Two OPTIONS of no Call-ID of the caller's */
+    reqid.call_id = NULL;
+    reqid.cseq = 1;
+    reqid.method_type = USIPY_SIP_METHOD_OPTIONS;
+    ASSERT_CALL_EQ(usipy_sip_tm_new_uac_tr(tm, &tp, &tx_index[2]), USIPY_SIP_TM_OK);
+    ASSERT_CALL_EQ(usipy_sip_tm_new_uac_tr(tm, &tp, &tx_index[3]), USIPY_SIP_TM_OK);
+    for (size_t i = 0; i < 4; i++) {
+        txp[i] = usipy_sip_tm_get_transaction(tm, tx_index[i]);
+        assert(txp[i] != NULL);
+        assert(txp[i]->common.id.branch.l > 7);
+        assert(memcmp(txp[i]->common.id.branch.s.ro, "z9hG4bK", 7) == 0);
+        for (size_t j = 0; j < i; j++) {
+            assert(!str_eq(&txp[i]->common.id.branch, &txp[j]->common.id.branch));
+            assert(!str_eq(&txp[i]->common.id.from_tag, &txp[j]->common.id.from_tag));
+        }
+    }
+    assert(str_eq(&txp[0]->common.id.call_id, &reg_call_id));
+    assert(str_eq(&txp[1]->common.id.call_id, &reg_call_id));
+    assert(!str_eq(&txp[2]->common.id.call_id, &reg_call_id));
+    assert(!str_eq(&txp[3]->common.id.call_id, &reg_call_id));
+    assert(!str_eq(&txp[2]->common.id.call_id, &txp[3]->common.id.call_id));
+    usipy_sip_tm_dtor(tm);
+    close(tm_ctorp.sock);
+}
+
 static struct usipy_sip_hdr *
 append_parsed_header(struct usipy_msg *mp, const struct usipy_hdr_db_entr *hfp)
 {
@@ -3446,6 +3532,7 @@ main(void)
     test_nameaddr_build_empty();
     test_hdr_db_lookup_unknown();
     test_register_expires_helpers();
+    test_production_id_policy();
     test_invite_pr_timeout();
     test_invite_runtime_after_retry();
     test_invite_timer_b_policy();

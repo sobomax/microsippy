@@ -217,6 +217,7 @@ usipy_tm_uac_production_ids_init(struct usipy_tm_uac_production_ids *idsp)
       .s.ro = idsp->call_id,
       .l = sizeof(hash_hex) - 1,
     };
+    idsp->seq = 0;
     return (0);
 }
 
@@ -225,20 +226,23 @@ usipy_tm_uac_production_id_policy(void *arg, struct usipy_msg_heap *mhp,
   const struct usipy_sip_tm_id_policy_in *inp,
   struct usipy_sip_tm_id_policy_out *outp)
 {
-    const struct usipy_tm_uac_production_ids *idsp = arg;
+    struct usipy_tm_uac_production_ids *idsp = arg;
+    unsigned long long seq;
 
     if (idsp == NULL || mhp == NULL || inp == NULL || outp == NULL) {
         return (-1);
     }
-    if (usipy_msg_heap_sprintf(mhp, &outp->branch, "z9hG4bK-%.*s",
-      USIPY_TM_UAC_ID_SEED_HEXLEN, idsp->branch_seed) != 0) {
+    seq = (unsigned long long)++idsp->seq;
+    if (usipy_msg_heap_sprintf(mhp, &outp->branch, "z9hG4bK-%.*s-%llx",
+      USIPY_TM_UAC_ID_SEED_HEXLEN, idsp->branch_seed, seq) != 0) {
         return (-1);
     }
-    outp->call_id = idsp->call_id_s;
-    if (usipy_msg_heap_append(mhp, &outp->local_tag, &(struct usipy_str){
-      .s.ro = idsp->local_tag,
-      .l = USIPY_TM_UAC_ID_SEED_HEXLEN,
-    }) != 0) {
+    if (usipy_msg_heap_sprintf(mhp, &outp->call_id, "%.*s-%llx",
+      USIPY_SFMT(&idsp->call_id_s), seq) != 0) {
+        return (-1);
+    }
+    if (usipy_msg_heap_sprintf(mhp, &outp->local_tag, "%.*s-%llx",
+      USIPY_TM_UAC_ID_SEED_HEXLEN, idsp->local_tag, seq) != 0) {
         return (-1);
     }
     return (0);
