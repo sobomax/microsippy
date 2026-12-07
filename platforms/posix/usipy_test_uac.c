@@ -411,6 +411,38 @@ test_str_split_empty(void)
 }
 
 /*
+ * A heap of an unaligned buffer starts at its next aligned byte and is the
+ * aligned rest of it: one no longer than its alignment gap is empty, not a
+ * wrapped-around size, and nothing is allocated from it.
+ */
+static void
+test_heap_init_unaligned(void)
+{
+    const size_t align = 1 << USIPY_MEM_ALIGNOF;
+    _Alignas(1 << USIPY_MEM_ALIGNOF) char buf[2 * (1 << USIPY_MEM_ALIGNOF) + 1];
+    struct usipy_msg_heap heap;
+    struct usipy_str s;
+    size_t off, len, gap, want;
+
+    for (off = 1; off < align; off++) {
+        gap = align - off;
+        for (len = 0; len <= align + 1; len++) {
+            usipy_msg_heap_init(&heap, buf + off, len, NULL, 0);
+            want = (len >= gap + align) ? align : 0;
+            assert((char *)heap.first == buf + align);
+            assert(heap.tsize == want);
+            assert(usipy_msg_heap_remaining(&heap) == want);
+            if (want != 0) {
+                assert(usipy_msg_heap_alloc(&heap, want) == buf + align);
+            } else {
+                ASSERT_CALL_EQ(usipy_msg_heap_sprintf(&heap, &s, "%s", ""), -1);
+            }
+            assert(usipy_msg_heap_alloc(&heap, 1) == NULL);
+        }
+    }
+}
+
+/*
  * An empty string is no number, even for a range of 0, has no LWS and
  * hashes as any other empty one; its NULL pointer isn't walked (UBSan's
  * pointer-overflow check): a URI's port of nothing after its ':' doesn't
@@ -3638,6 +3670,7 @@ main(void)
     int sock, rval;
 
     test_gen_auth_hf();
+    test_heap_init_unaligned();
     test_str_split_empty();
     test_str_walk_empty();
     test_uri_ipv6_reference();
