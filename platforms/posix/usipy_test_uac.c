@@ -388,6 +388,34 @@ test_str_split_empty(void)
 }
 
 /*
+ * An empty string is no number, even for a range of 0, has no LWS and
+ * hashes as any other empty one; its NULL pointer isn't walked (UBSan's
+ * pointer-overflow check): a URI's port of nothing after its ':' doesn't
+ * parse.
+ */
+static void
+test_str_walk_empty(void)
+{
+    const struct usipy_str null = USIPY_STR_NULL;
+    const struct usipy_str empty = {.s.ro = "", .l = 0};
+    struct usipy_str y, z;
+    unsigned int r = 42;
+    char heapbuf[512];
+    size_t cpts[2];
+    struct usipy_msg_heap heap;
+
+    ASSERT_CALL_EQ(usipy_str_atoui_range(&null, &r, 0, 0), -1);
+    assert(r == 42);
+    ASSERT_CALL_EQ(usipy_str_splitlws(&null, &y, &z), -1);
+    assert(usipy_sip_dialog_hash(&null, &null, &null) ==
+      usipy_sip_dialog_hash(&empty, &empty, &empty));
+    usipy_msg_heap_init(&heap, heapbuf, sizeof(heapbuf), cpts,
+      sizeof(cpts) / sizeof(cpts[0]));
+    assert(usipy_sip_uri_parse(&heap,
+      &(const struct usipy_str)USIPY_2STR("sip:alice@example.com:")) == NULL);
+}
+
+/*
  * A URI's host may be an IPv6reference, its brackets and all, with a port
  * after it or none.
  */
@@ -3588,6 +3616,7 @@ main(void)
 
     test_gen_auth_hf();
     test_str_split_empty();
+    test_str_walk_empty();
     test_uri_ipv6_reference();
     test_uri_empty_host();
     test_1token_build_empty();

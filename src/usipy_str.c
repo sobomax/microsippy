@@ -113,6 +113,9 @@ usipy_str_atoui_range(const struct usipy_str *x, unsigned int *res,
     unsigned int r = 0, d;
     const char *cp;
 
+    /* No digits are no number, and an empty one's pointer may be NULL */
+    if (x->l == 0)
+        return (-1);
     for (cp = x->s.ro; cp < (x->s.ro + x->l); cp++) {
         if (*cp > '9' || *cp < '0')
             return -1;
@@ -134,6 +137,9 @@ usipy_str_splitlws(const struct usipy_str *ivp, struct usipy_str *ovp1,
 {
     const char *cp;
 
+    /* An empty one has no LWS, and its pointer may be NULL */
+    if (ivp->l == 0)
+        return (-1);
     for (cp = ivp->s.ro; cp < (ivp->s.ro + ivp->l); cp++) {
         if (USIPY_ISLWS(*cp))
             goto lws_found;
