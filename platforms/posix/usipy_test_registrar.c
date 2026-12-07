@@ -259,7 +259,6 @@ test_register_res_expires_bad_contacts(void)
       "Content-Length: 0\r\n"
       "\r\n";
     struct usipy_msg_parse_err perr = USIPY_MSG_PARSE_ERR_init;
-    const struct usipy_sip_hdr_nameaddr *nap = NULL;
     const struct usipy_str alice = USIPY_2STR("alice");
     const struct usipy_str carol = USIPY_2STR("carol");
     struct usipy_msg *msg;
@@ -268,8 +267,8 @@ test_register_res_expires_bad_contacts(void)
     msg = usipy_sip_msg_ctor_fromwire(msgbuf, sizeof(msgbuf) - 1, &perr);
     assert(msg != NULL);
     /* An Expires it can't parse: the response's not to be taken */
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires, &nap), -1);
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires, NULL), -1);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires), -1);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires), -1);
     usipy_sip_msg_dtor(msg);
 
     /* A good Expires, a Contact the UA can't make out: the header's */
@@ -286,9 +285,8 @@ test_register_res_expires_bad_contacts(void)
       "\r\n";
     msg = usipy_sip_msg_ctor_fromwire(msgbuf2, sizeof(msgbuf2) - 1, &perr);
     assert(msg != NULL);
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires, &nap), 0);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires), 0);
     assert(expires == 300);
-    assert(nap == NULL);
     usipy_sip_msg_dtor(msg);
 }
 
@@ -394,7 +392,7 @@ reg_incoming_request(void *arg, const struct usipy_sip_tm_handle_incoming_in *hi
     struct reg_fixture *fp = arg;
 
     fp->nhandles++;
-    fp->handle_rval = usipy_sip_registrar_handle(&fp->reg, fp->tm, hin, (struct usipy_msg *)msg,
+    fp->handle_rval = usipy_sip_registrar_handle(&fp->reg, fp->tm, hin, msg,
       &fp->tx_index);
 }
 

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "usipy_debug.h"
+#include "usipy_port/log.h"
 #include "public/usipy_str.h"
 #include "public/usipy_msg_heap.h"
 #include "public/usipy_sip_msg.h"
@@ -15,12 +16,20 @@
 #include "usipy_sip_hdr_db.h"
 #include "usipy_sip_hdr_nameaddr.h"
 #include "usipy_sip_method_db.h"
+#include "usipy_sip_msg_priv.h"
 #include "usipy_sip_uri.h"
 
 struct usipy_sip_register_expires_hdr {
     bool present;
     unsigned int expires;
 };
+
+/*
+ * The scratch a response's header is parsed into, not to change the
+ * response: a Contact of a URI and some 25 parameters, of its own and
+ * its URI's, between them
+ */
+#define USIPY_SIP_REGISTER_RES_SCRATCH 1024
 
 struct usipy_sip_register_contacts {
     bool wildcard;
@@ -83,18 +92,18 @@ usipy_sip_register_qvalue(const struct usipy_str *sp, unsigned int *resp)
     return (0);
 }
 
-static const struct usipy_sip_hdr *
-usipy_sip_register_first_hdr(const struct usipy_msg *mp, int hf_type)
+static int
+usipy_sip_register_expires_val(const struct usipy_str *vp,
+  struct usipy_sip_register_expires_hdr *ehp)
 {
 
-    for (unsigned int i = 0; i < mp->nhdrs; i++) {
-        if (mp->hdrs[i].hf_type->cantype == hf_type)
-            return (&mp->hdrs[i]);
-    }
-    return (NULL);
+    if (usipy_sip_register_delta_seconds(vp, &ehp->expires) != 0)
+        return (USIPY_SIP_REGISTER_ERR_EXPIRES);
+    ehp->present = true;
+    return (USIPY_SIP_REGISTER_OK);
 }
 
-/* The Expires header of mp, if it has one */
+/* The Expires header of a request, if it has one, parsed in the request */
 static int
 usipy_sip_register_parse_expires_hdr(struct usipy_msg *mp,
   struct usipy_sip_register_expires_hdr *ehp)
@@ -106,27 +115,45 @@ usipy_sip_register_parse_expires_hdr(struct usipy_msg *mp,
         return (USIPY_SIP_REGISTER_OK);
     if (usipy_sip_msg_parse_hdrs(mp, USIPY_HFT_MASK(USIPY_HF_EXPIRES), 1) != 0)
         return (USIPY_SIP_REGISTER_ERR_EXPIRES);
-    shp = usipy_sip_register_first_hdr(mp, USIPY_HF_EXPIRES);
+    shp = usipy_sip_msg_first_hdr(mp, USIPY_HF_EXPIRES);
     USIPY_DASSERT(shp != NULL && shp->parsed.generic != NULL);
-    if (usipy_sip_register_delta_seconds(shp->parsed.generic, &ehp->expires) != 0)
-        return (USIPY_SIP_REGISTER_ERR_EXPIRES);
-    ehp->present = true;
-    return (USIPY_SIP_REGISTER_OK);
+    return (usipy_sip_register_expires_val(shp->parsed.generic, ehp));
 }
 
 /*
- * A Contact (not "*") of mp: its URI, its expires (its parameter's, else
- * the Expires header's, else dflt_expires) and its q.
+ * The Expires header of a response, if it has one, parsed into hp if the
+ * response hasn't: the response is not changed.
  */
 static int
-usipy_sip_register_parse_contact(struct usipy_msg *mp, const struct usipy_sip_hdr *shp,
+usipy_sip_register_res_expires_hdr(const struct usipy_msg *mp,
+  struct usipy_msg_heap *hp, struct usipy_sip_register_expires_hdr *ehp)
+{
+    const struct usipy_sip_hdr *shp;
+    union usipy_sip_hdr_parsed parsed;
+
+    *ehp = (struct usipy_sip_register_expires_hdr){0};
+    shp = usipy_sip_msg_first_hdr(mp, USIPY_HF_EXPIRES);
+    if (shp == NULL)
+        return (USIPY_SIP_REGISTER_OK);
+    if (usipy_sip_msg_hdr_parse_ro(mp, shp, hp, &parsed) != 0)
+        return (USIPY_SIP_REGISTER_ERR_EXPIRES);
+    return (usipy_sip_register_expires_val(parsed.generic, ehp));
+}
+
+/*
+ * A Contact (not "*"): its URI, parsed into hp, its expires (its
+ * parameter's, else the Expires header's, else dflt_expires) and its q.
+ */
+static int
+usipy_sip_register_parse_contact(struct usipy_msg_heap *hp,
+  const struct usipy_sip_hdr_nameaddr *nap,
   const struct usipy_sip_register_expires_hdr *ehp, unsigned int dflt_expires,
   struct usipy_sip_register_contact *cp)
 {
     const struct usipy_str *pvp;
 
-    *cp = (struct usipy_sip_register_contact){.nameaddr = shp->parsed.contact};
-    cp->uri = usipy_sip_uri_parse(&mp->heap, &cp->nameaddr->addr_spec);
+    *cp = (struct usipy_sip_register_contact){.nameaddr = nap};
+    cp->uri = usipy_sip_uri_parse(hp, &cp->nameaddr->addr_spec);
     if (cp->uri == NULL)
         return (USIPY_SIP_REGISTER_ERR_CONTACT);
     pvp = usipy_sip_hdr_nameaddr_get_param(cp->nameaddr, "expires");
@@ -194,8 +221,8 @@ usipy_sip_register_parse_contacts(struct usipy_msg *mp, unsigned int dflt_expire
             rcp->wildcard = true;
             continue;
         }
-        rval = usipy_sip_register_parse_contact(mp, shp, &rcp->hdr, dflt_expires,
-          &rcp->contacts[rcp->ncontacts]);
+        rval = usipy_sip_register_parse_contact(&mp->heap, shp->parsed.contact,
+          &rcp->hdr, dflt_expires, &rcp->contacts[rcp->ncontacts]);
         if (rval != USIPY_SIP_REGISTER_OK)
             return (rval);
         rcp->ncontacts++;
@@ -224,10 +251,10 @@ usipy_sip_register_req_parse(struct usipy_msg *mp, unsigned int dflt_expires,
     if (usipy_sip_msg_parse_hdrs(mp, USIPY_HFT_MASK(USIPY_HF_CALLID) |
       USIPY_HFT_MASK(USIPY_HF_CSEQ), 1) != 0)
         return (USIPY_SIP_REGISTER_ERR_HDRS);
-    shp = usipy_sip_register_first_hdr(mp, USIPY_HF_CALLID);
+    shp = usipy_sip_msg_first_hdr(mp, USIPY_HF_CALLID);
     USIPY_DASSERT(shp != NULL && shp->parsed.generic != NULL);
     rp->call_id = *shp->parsed.generic;
-    shp = usipy_sip_register_first_hdr(mp, USIPY_HF_CSEQ);
+    shp = usipy_sip_msg_first_hdr(mp, USIPY_HF_CSEQ);
     USIPY_DASSERT(shp != NULL && shp->parsed.cseq != NULL);
     rp->cseq = shp->parsed.cseq->val;
     rval = usipy_sip_register_parse_contacts(mp, dflt_expires, &rc);
@@ -244,18 +271,21 @@ usipy_sip_register_req_parse(struct usipy_msg *mp, unsigned int dflt_expires,
 
 
 int
-usipy_sip_register_res_expires(struct usipy_msg *mp, const struct usipy_str *user,
-  unsigned int *expiresp, const struct usipy_sip_hdr_nameaddr **contactpp)
+usipy_sip_register_res_expires(const struct usipy_msg *mp, const struct usipy_str *user,
+  unsigned int *expiresp)
 {
+    char scratch[USIPY_SIP_REGISTER_RES_SCRATCH];
+    struct usipy_msg_heap heap;
     struct usipy_sip_register_expires_hdr eh;
-    struct usipy_sip_register_contact c, user_c, first_c;
-    bool has_user_c = false, has_first_c = false;
+    struct usipy_sip_register_contact c;
+    unsigned int first_expires = 0;
+    bool has_first_c = false;
 
     USIPY_DASSERT(mp != NULL);
     USIPY_DASSERT(user != NULL);
     USIPY_DASSERT(expiresp != NULL);
 
-    if (usipy_sip_msg_parse_hdrs(mp, USIPY_HFT_MASK(USIPY_HF_CONTACT), 0) != 0)
+    if (!USIPY_MSG_HDR_PRESENT(mp, USIPY_HF_CONTACT))
         return (-1);
     /*
      * An Expires the UA can't make out is the response's, -1: not taken
@@ -263,38 +293,45 @@ usipy_sip_register_res_expires(struct usipy_msg *mp, const struct usipy_str *use
      * address of record are its own business: one the UA can't make out
      * is not one to take the UA's expires from, and is skipped.
      */
-    if (usipy_sip_register_parse_expires_hdr(mp, &eh) != USIPY_SIP_REGISTER_OK)
+    usipy_msg_heap_init(&heap, scratch, sizeof(scratch), NULL, 0);
+    if (usipy_sip_register_res_expires_hdr(mp, &heap, &eh) != USIPY_SIP_REGISTER_OK)
         return (-1);
-    for (unsigned int i = 0; i < mp->nhdrs && !has_user_c; i++) {
+    for (unsigned int i = 0; i < mp->nhdrs; i++) {
         const struct usipy_sip_hdr *shp = &mp->hdrs[i];
+        union usipy_sip_hdr_parsed parsed;
 
         if (shp->hf_type->cantype != USIPY_HF_CONTACT ||
           usipy_sip_register_is_wildcard(shp))
             continue;
-        if (usipy_sip_register_parse_contact(mp, shp, &eh, 0, &c) != USIPY_SIP_REGISTER_OK ||
-          c.expires_src != USIPY_SIP_REGISTER_EXPIRES_PARAM)
+        /* Each Contact parsed into the scratch, none kept past its turn */
+        usipy_msg_heap_init(&heap, scratch, sizeof(scratch), NULL, 0);
+        if (usipy_sip_msg_hdr_parse_ro(mp, shp, &heap, &parsed) != 0 ||
+          usipy_sip_register_parse_contact(&heap, parsed.contact, &eh, 0, &c) !=
+          USIPY_SIP_REGISTER_OK) {
+            /* Bad, or too big for the scratch (no binding of the UA's lost unsaid) */
+            USIPY_LOGD("usipy_sip_register", "a Contact of the response skipped: "
+              "unparsable, or over the %u-byte scratch (%lu bytes of it left)",
+              (unsigned int)sizeof(scratch),
+              (unsigned long)usipy_msg_heap_remaining(&heap));
             continue;
+        }
+        if (c.expires_src != USIPY_SIP_REGISTER_EXPIRES_PARAM)
+            continue;
+        if (user->l == 0 || usipy_str_eq(&c.uri->user, user)) {
+            *expiresp = c.expires;
+            return (0);
+        }
         if (!has_first_c) {
-            first_c = c;
+            first_expires = c.expires;
             has_first_c = true;
         }
-        if (user->l == 0 || usipy_str_eq(&c.uri->user, user)) {
-            user_c = c;
-            has_user_c = true;
-        }
     }
-    if (!has_user_c && eh.present) {
+    if (eh.present) {
         *expiresp = eh.expires;
-        if (contactpp != NULL)
-            *contactpp = NULL;
         return (0);
     }
-    if (!has_user_c && !has_first_c)
+    if (!has_first_c)
         return (-1);
-    if (!has_user_c)
-        user_c = first_c;
-    *expiresp = user_c.expires;
-    if (contactpp != NULL)
-        *contactpp = user_c.nameaddr;
+    *expiresp = first_expires;
     return (0);
 }

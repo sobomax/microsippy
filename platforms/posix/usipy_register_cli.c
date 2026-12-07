@@ -7,9 +7,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "public/usipy_platform.h"
 #include "public/usipy_sip_tm_utils.h"
 #include "public/usipy_sip_ua_utils.h"
-#include "usipy_tm_uac.h"
 #include "usipy_tm_uac_cli.h"
 
 enum usipy_register_cli_id_mode {
@@ -59,7 +59,7 @@ register_response(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
     enum usipy_sip_register_response_result reg_rval;
 
     if (usipy_sip_register_handle_response(&ctx->reg, ctx->tm, tx_index, txp, msg,
-          &ctx->username, &ctx->password, &ctx->qop, usipy_tm_uac_mono_ms(),
+          &ctx->username, &ctx->password, &ctx->qop, usipy_platform_mono_ms(),
           &reg_rval) != USIPY_SIP_TM_OK) {
         ctx->error = 1;
         ctx->stop = 1;
@@ -271,10 +271,10 @@ main(int argc, char **argv)
     hin.peer = &ctx.peer;
     hin.local = &ctx.local;
     if (timeout_ms != 0) {
-        deadline_ms = usipy_tm_uac_mono_ms() + timeout_ms;
+        deadline_ms = usipy_platform_mono_ms() + timeout_ms;
     }
     while (!ctx.stop) {
-        uint64_t now_ms = usipy_tm_uac_mono_ms();
+        uint64_t now_ms = usipy_platform_mono_ms();
         int wait_ms;
         ssize_t nread;
         int poll_r;
@@ -327,7 +327,7 @@ main(int argc, char **argv)
             perror("recv");
             goto done;
         }
-        hin.now_ms = usipy_tm_uac_mono_ms();
+        hin.now_ms = usipy_platform_mono_ms();
         hin.buf = rxbuf;
         hin.len = (size_t)nread;
         {

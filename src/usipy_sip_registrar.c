@@ -53,12 +53,16 @@ struct usipy_sip_registrar_change {
 
 /*
  * A REGISTER's changes to the table, worked out without making them, and
- * whether they can be made: a status if not.
+ * whether they can be made: a status if not. A change of each of its
+ * Contacts; with replace, the slots of the other bindings of its address
+ * of record, which it removes.
  */
 struct usipy_sip_registrar_plan {
     const struct usipy_sip_register_req *req;
     size_t nchanges;
     struct usipy_sip_registrar_change changes[USIPY_SIP_REGISTRAR_AOR_BINDINGS];
+    size_t nreplaced;
+    size_t replaced[USIPY_SIP_REGISTRAR_AOR_BINDINGS];
 };
 
 /* A 200's Contact: "<" URI ">;expires=" 10 digits ";q=" 5 */
@@ -225,13 +229,39 @@ usipy_sip_registrar_in_order(const struct usipy_sip_registrar_binding *bp,
       reqp->cseq > bp->cseq);
 }
 
-/* A slot free, or of a binding the plan removes */
+/* A slot of a binding the plan replaces */
+static bool
+usipy_sip_registrar_plan_replaces(const struct usipy_sip_registrar_plan *pp, size_t slot)
+{
+
+    for (size_t i = 0; i < pp->nreplaced; i++) {
+        if (pp->replaced[i] == slot)
+            return (true);
+    }
+    return (false);
+}
+
+/* A slot of a binding the plan updates, removes or replaces */
+static bool
+usipy_sip_registrar_plan_changes(const struct usipy_sip_registrar_plan *pp, size_t slot)
+{
+
+    for (size_t i = 0; i < pp->nchanges; i++) {
+        if ((pp->changes[i].op == USIPY_SIP_REGISTRAR_OP_UPDATE ||
+          pp->changes[i].op == USIPY_SIP_REGISTRAR_OP_REMOVE) &&
+          pp->changes[i].slot == slot)
+            return (true);
+    }
+    return (usipy_sip_registrar_plan_replaces(pp, slot));
+}
+
+/* A slot free, or of a binding the plan removes or replaces */
 static bool
 usipy_sip_registrar_slot_free(const struct usipy_sip_registrar *rp,
   const struct usipy_sip_registrar_plan *pp, size_t slot)
 {
 
-    if (!rp->bindings[slot].valid)
+    if (!rp->bindings[slot].valid || usipy_sip_registrar_plan_replaces(pp, slot))
         return (true);
     for (size_t i = 0; i < pp->nchanges; i++) {
         if (pp->changes[i].op == USIPY_SIP_REGISTRAR_OP_REMOVE &&
@@ -247,7 +277,7 @@ usipy_sip_registrar_plan(const struct usipy_sip_registrar *rp,
 {
     const struct usipy_sip_register_req *reqp = pp->req;
     const struct usipy_str *aor = &reqp->to_uri->user;
-    size_t nbound = 0, nadds = 0, nremoves = 0, slot = 0;
+    size_t nbound = 0, nadds = 0, nupdates = 0, nremoves = 0, slot = 0;
 
     for (size_t i = 0; i < rp->nbindings; i++) {
         const struct usipy_sip_registrar_binding *bp = &rp->bindings[i];
@@ -309,6 +339,23 @@ usipy_sip_registrar_plan(const struct usipy_sip_registrar *rp,
             return (&usipy_sip_registrar_bad_request);
         if (chp->op == USIPY_SIP_REGISTRAR_OP_ADD)
             nadds++;
+        else
+            nupdates++;
+    }
+    /* The bindings of the address of record its Contacts don't keep */
+    if (rp->replace && nadds + nupdates != 0) {
+        for (size_t i = 0; i < rp->nbindings; i++) {
+            const struct usipy_sip_registrar_binding *bp = &rp->bindings[i];
+
+            if (!usipy_sip_registrar_binding_of(bp, aor) ||
+              usipy_sip_registrar_plan_changes(pp, i))
+                continue;
+            if (!usipy_sip_registrar_in_order(bp, reqp))
+                return (&usipy_sip_registrar_bad_request);
+            USIPY_DASSERT(pp->nreplaced < USIPY_SIP_REGISTRAR_AOR_BINDINGS);
+            pp->replaced[pp->nreplaced++] = i;
+            nremoves++;
+        }
     }
     if (nbound + nadds - nremoves > USIPY_SIP_REGISTRAR_AOR_BINDINGS)
         return (&usipy_sip_registrar_server_error);
@@ -369,16 +416,11 @@ usipy_sip_registrar_ok_contacts(const struct usipy_sip_registrar *rp,
         return (0);
     for (size_t i = 0; i < rp->nbindings; i++) {
         const struct usipy_sip_registrar_binding *bp = &rp->bindings[i];
-        bool changed = false;
 
-        if (!usipy_sip_registrar_binding_of(bp, aor))
+        if (!usipy_sip_registrar_binding_of(bp, aor) ||
+          usipy_sip_registrar_plan_changes(pp, i))
             continue;
-        for (size_t j = 0; j < pp->nchanges && !changed; j++) {
-            changed = (pp->changes[j].op == USIPY_SIP_REGISTRAR_OP_UPDATE ||
-              pp->changes[j].op == USIPY_SIP_REGISTRAR_OP_REMOVE) &&
-              pp->changes[j].slot == i;
-        }
-        if (!changed && usipy_sip_registrar_ok_contact(ohp, bp, now_ms) != 0)
+        if (usipy_sip_registrar_ok_contact(ohp, bp, now_ms) != 0)
             return (-1);
     }
     for (size_t j = 0; j < pp->nchanges; j++) {
@@ -413,6 +455,8 @@ usipy_sip_registrar_commit(const struct usipy_sip_registrar *rp,
         if (chp->op == USIPY_SIP_REGISTRAR_OP_REMOVE)
             usipy_sip_registrar_unbind(rp, &rp->bindings[chp->slot]);
     }
+    for (size_t j = 0; j < pp->nreplaced; j++)
+        usipy_sip_registrar_unbind(rp, &rp->bindings[pp->replaced[j]]);
     for (size_t j = 0; j < pp->nchanges; j++) {
         const struct usipy_sip_registrar_change *chp = &pp->changes[j];
 
@@ -449,7 +493,7 @@ usipy_sip_registrar_req_status(const struct usipy_sip_registrar *rp,
 
 int
 usipy_sip_registrar_handle(struct usipy_sip_registrar *rp, struct usipy_sip_tm *tm,
-  const struct usipy_sip_tm_handle_incoming_in *hin, struct usipy_msg *msg,
+  const struct usipy_sip_tm_handle_incoming_in *hin, const struct usipy_msg *msg,
   size_t *tx_indexp)
 {
     struct usipy_sip_tm_new_uas_tr_params tp = {
@@ -481,8 +525,12 @@ usipy_sip_registrar_handle(struct usipy_sip_registrar *rp, struct usipy_sip_tm *
     if (rval != USIPY_SIP_TM_OK)
         return (rval);
     usipy_sip_registrar_reap(rp, hin->now_ms);
-    /* Only to parse its headers, which the message caches */
-    rval = usipy_sip_register_req_parse(msg,
+    /*
+     * The one change to the request: its headers' parse (and the REGISTER's
+     * Contacts) cached on its own heap, as a TM's handler of it would, the
+     * message as received left as it is; so the cast.
+     */
+    rval = usipy_sip_register_req_parse((struct usipy_msg *)msg,
       (rp->dflt_expires != 0) ? rp->dflt_expires : USIPY_SIP_REGISTRAR_DFLT_EXPIRES,
       &req);
     errp = usipy_sip_registrar_req_status(rp, &req, rval);

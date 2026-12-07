@@ -68,10 +68,11 @@ int usipy_sip_register_req_parse(struct usipy_msg *, unsigned int dflt_expires,
 /*
  * The expires a registrar's 2xx grants a UA's Contact: that of the user's
  * first Contact with an expires parameter (any user's, if user is empty),
- * else that of the Expires header (and no Contact), else that of the first
- * Contact with an expires parameter. A Contact the UA can't make out is
- * not taken; an Expires it can't is the response's, -1. 0, or -1 if the
- * response has none.
+ * else that of the Expires header, else that of the first Contact with an
+ * expires parameter. The response is left as it is: its headers are
+ * parsed into a scratch of the call's own, unless it has them parsed. A
+ * Contact the UA can't make out is not taken; an Expires it can't is the
+ * response's, -1. 0, or -1 if the response has none, or no Contact.
  */
-int usipy_sip_register_res_expires(struct usipy_msg *, const struct usipy_str *user,
-  unsigned int *expiresp, const struct usipy_sip_hdr_nameaddr **contactpp);
+int usipy_sip_register_res_expires(const struct usipy_msg *, const struct usipy_str *user,
+  unsigned int *expiresp);

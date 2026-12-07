@@ -145,7 +145,7 @@ fuzz_registrar_request(void *arg, const struct usipy_sip_tm_handle_incoming_in *
     usipy_sip_registrar_reap(&frp->reg, hin->now_ms);
     memcpy(frp->before, frp->bindings, sizeof(frp->before));
     frp->nchanged = 0;
-    rval = usipy_sip_registrar_handle(&frp->reg, hin->tm, hin, (struct usipy_msg *)msg,
+    rval = usipy_sip_registrar_handle(&frp->reg, hin->tm, hin, msg,
       &tx_index);
     txp = usipy_sip_tm_get_transaction(hin->tm, tx_index);
     if (rval == USIPY_SIP_TM_OK) {

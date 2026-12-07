@@ -81,6 +81,19 @@ struct usipy_sip_registrar {
     unsigned int max_expires;           /* 0: none; longer ones are shortened */
     unsigned int min_expires;           /* 0: none; shorter ones (not 0) are 423'd */
     /* max_expires, if any, is min_expires at least (asserted by _handle()) */
+    /*
+     * Last REGISTER wins: a REGISTER that binds a Contact (refreshes one,
+     * or adds one) of its address of record removes the address of
+     * record's other bindings, as an expires of 0 would: one UA's
+     * Contacts at a time, the last REGISTER's (an expires of 0 alone, a
+     * Contact: *, a query, change no other binding). Each binding it
+     * removes is held to the order of its Call-ID's CSeq, as the
+     * wildcard's are, but bindings of another Call-ID are not: a late
+     * REGISTER of an old UA (say, a refresh of one that moved, of its
+     * own Call-ID) removes the newer UA's bindings and takes the
+     * address of record back.
+     */
+    bool replace;
     const struct usipy_sip_registrar_callbacks *callbacks;  /* NULL: none */
 };
 
@@ -94,10 +107,11 @@ struct usipy_sip_registrar {
  * the transaction). On a UAS transaction of its own, with hin's timers,
  * peer and local address and now_ms, whose index is put in tx_indexp
  * (USIPY_SIP_TM_TX_INDEX_NONE if none could be made). USIPY_SIP_TM_OK
- * if answered, else the TM's error.
+ * if answered, else the TM's error. The request is the callback's, const:
+ * only its headers' parse is cached in it, as any of the TM's would be.
  */
 int usipy_sip_registrar_handle(struct usipy_sip_registrar *, struct usipy_sip_tm *,
-  const struct usipy_sip_tm_handle_incoming_in *, struct usipy_msg *,
+  const struct usipy_sip_tm_handle_incoming_in *, const struct usipy_msg *,
   size_t *tx_indexp);
 /* Expired bindings (expires_at_ms <= now_ms) removed; how many */
 size_t usipy_sip_registrar_reap(struct usipy_sip_registrar *, uint64_t now_ms);

@@ -25,7 +25,6 @@
 #include "usipy_sip_tid.h"
 #include "usipy_sip_uri.h"
 #include "usipy_tvpair.h"
-#include "usipy_tm_uac.h"
 
 #define ASSERT_CALL_EQ(expr, expected) do { \
     int assert_rval = (expr); \
@@ -109,7 +108,7 @@ stdout_send_to(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
   const struct usipy_sip_tm_outbound *outp)
 {
     struct test_cbarg *carg = arg;
-    const uint64_t now_ms = usipy_tm_uac_mono_ms();
+    const uint64_t now_ms = usipy_platform_mono_ms();
 
     (void)arg;
     (void)tx_index;
@@ -155,7 +154,7 @@ uac_response(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
     carg->last_status_code = msg->sline.parsed.sl.status.code;
     if (msg->sline.parsed.sl.status.code == 401 && txp->common.id.cseq == 2 &&
       !carg->auth_retry_started) {
-        ASSERT_CALL_EQ(usipy_tm_uac_register_reply_auth(carg->tm, tx_index, msg,
+        ASSERT_CALL_EQ(usipy_sip_tm_reply_auth(carg->tm, tx_index, msg,
           &carg->username, &carg->password, &carg->qop, &carg->extra_hdrs[0],
           1), USIPY_SIP_TM_OK);
         carg->auth_retry_started = 1;
@@ -294,16 +293,16 @@ test_register_expires_helpers(void)
       USIPY_HFT_MASK(USIPY_HF_CONTACT), 0, contact_hdrs), 0);
     assert(contact_hdrs->nhdrs == 2);
 
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
-      NULL), 0);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires),
+      0);
     assert(expires == 120);
 
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &bob, &expires,
-      NULL), 0);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &bob, &expires),
+      0);
     assert(expires == 300);
 
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires,
-      NULL), 0);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires),
+      0);
     assert(expires == 300);
 
     usipy_sip_msg_dtor(msg);
@@ -322,8 +321,8 @@ test_register_expires_helpers(void)
       "\r\n";
     msg = usipy_sip_msg_ctor_fromwire(badmsg, sizeof(badmsg) - 1, &perr);
     assert(msg != NULL);
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
-      NULL), -1);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires),
+      -1);
     usipy_sip_msg_dtor(msg);
 }
 
@@ -351,7 +350,6 @@ test_hdr_db_lookup_unknown(void)
       "\r\n";
     struct usipy_msg_parse_err perr = USIPY_MSG_PARSE_ERR_init;
     const struct usipy_hdr_db_entr *hdep;
-    const struct usipy_sip_hdr_nameaddr *contactp;
     const struct usipy_str alice = USIPY_2STR("alice");
     struct usipy_sip_tid tid;
     struct usipy_msg *msg;
@@ -376,9 +374,8 @@ test_hdr_db_lookup_unknown(void)
     assert(msg != NULL);
     ASSERT_CALL_EQ(usipy_sip_msg_get_tid(msg, &tid), 0);
     assert(tid.cseq->val == 1);
-    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires,
-      &contactp), 0);
-    assert(expires == 120 && contactp != NULL);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires), 0);
+    assert(expires == 120);
     usipy_sip_msg_dtor(msg);
 }
 
@@ -3720,7 +3717,7 @@ main(void)
     carg.extra_hdr_values[0] = (struct usipy_str)USIPY_2STR("60");
     carg.extra_hdrs[0].hf_type = USIPY_HF_EXPIRES;
     carg.extra_hdrs[0].value = &carg.extra_hdr_values[0];
-    carg.start_ms = usipy_tm_uac_mono_ms();
+    carg.start_ms = usipy_platform_mono_ms();
     sock = bind_loopback_udp();
     memset(&tm_ctorp, '\0', sizeof(tm_ctorp));
     tm_ctorp.sock = sock;
@@ -3741,7 +3738,7 @@ main(void)
     memset(&hin, '\0', sizeof(hin));
     hin.tm = tm;
     while (!carg.stop) {
-        rin.now_ms = usipy_tm_uac_mono_ms();
+        rin.now_ms = usipy_platform_mono_ms();
         ASSERT_CALL_EQ(usipy_sip_tm_run(&rin, &rout), USIPY_SIP_TM_OK);
         total_sent += rout.nsent;
         total_timeouts += rout.ntimeouts;
@@ -3768,7 +3765,7 @@ main(void)
               &to_tag, &www_auth);
             nwritten = fwrite(resp->onwire.s.ro, 1, resp->onwire.l, stdout);
             assert(nwritten == resp->onwire.l);
-            hin.now_ms = usipy_tm_uac_mono_ms();
+            hin.now_ms = usipy_platform_mono_ms();
             hin.peer = tp.request_target->target;
             hin.local = &txp->common.local;
             hin.buf = resp->onwire.s.ro;
@@ -3790,7 +3787,7 @@ main(void)
         }
         if (!carg.stop) {
             assert(rout.next_run_at_ms != USIPY_SIP_TM_TIME_NONE);
-            usipy_tm_uac_sleep_until_ms(rout.next_run_at_ms);
+            usipy_platform_sleep_until_ms(rout.next_run_at_ms);
         }
     }
     assert(txp->common.outbound.raw.s.ro == NULL);

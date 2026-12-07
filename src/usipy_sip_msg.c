@@ -341,6 +341,34 @@ usipy_sip_msg_parse_hdrs_impl(struct usipy_msg *mp, uint64_t parsemask, int topo
 }
 
 int
+usipy_sip_msg_hdr_parse_ro(const struct usipy_msg *mp, const struct usipy_sip_hdr *shp,
+  struct usipy_msg_heap *hp, union usipy_sip_hdr_parsed *pp)
+{
+
+    USIPY_DASSERT(shp >= mp->hdrs && shp < mp->hdrs + mp->nhdrs);
+
+    if (USIPY_MSG_HDR_PARSED(mp, shp->hf_type->cantype)) {
+        *pp = shp->parsed;
+    } else {
+        if (shp->hf_type->parse == NULL)
+            return (-1);
+        *pp = shp->hf_type->parse(hp, &shp->onwire.value);
+    }
+    return ((pp->generic == NULL) ? -1 : 0);
+}
+
+const struct usipy_sip_hdr *
+usipy_sip_msg_first_hdr(const struct usipy_msg *mp, int hf_type)
+{
+
+    for (unsigned int i = 0; i < mp->nhdrs; i++) {
+        if (mp->hdrs[i].hf_type->cantype == hf_type)
+            return (&mp->hdrs[i]);
+    }
+    return (NULL);
+}
+
+int
 usipy_sip_msg_get_tid(struct usipy_msg *mp, struct usipy_sip_tid *tp)
 {
     uint64_t seenmask = ~USIPY_HF_TID_MASK;

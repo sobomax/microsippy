@@ -16,11 +16,11 @@ include (TestBigEndian)
 TEST_BIG_ENDIAN(IS_BIG_ENDIAN)
 
 add_executable(usipy_test "usipy_test.c" "usipy_stdout_watch.c")
-add_executable(usipy_test_uac "usipy_test_uac.c" "usipy_tm_uac.c")
+add_executable(usipy_test_uac "usipy_test_uac.c")
 add_executable(usipy_test_ua "usipy_test_ua.c")
 add_executable(usipy_test_registrar "usipy_test_registrar.c")
-add_executable(usipy_register_cli "usipy_register_cli.c" "usipy_tm_uac.c" "usipy_tm_uac_cli.c")
-add_executable(ua_cli "ua_cli.c" "usipy_tm_uac.c" "usipy_tm_uac_cli.c")
+add_executable(usipy_register_cli "usipy_register_cli.c" "usipy_tm_uac_cli.c")
+add_executable(ua_cli "ua_cli.c" "usipy_tm_uac_cli.c")
 add_subdirectory(../../src microsippy)
 target_include_directories(usipy_test PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src

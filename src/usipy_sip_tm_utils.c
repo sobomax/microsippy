@@ -4,8 +4,19 @@
 #include "public/usipy_msg_heap.h"
 #include "public/usipy_platform.h"
 #include "public/usipy_str.h"
+#include "public/usipy_sip_msg.h"
 #include "public/usipy_sip_tm_utils.h"
+#include "usipy_sip_hdr.h"
+#include "usipy_sip_hdr_auth.h"
+#include "usipy_sip_hdr_db.h"
+#include "usipy_sip_msg_priv.h"
 #include "usipy_sip_tm_priv.h"
+
+/*
+ * Room for a challenge's parse. It points into the message: its size is
+ * a fixed part plus a struct usipy_tvpair a param, some 28 params here.
+ */
+#define USIPY_SIP_TM_CHALLENGE_SCRATCH 1024
 
 void
 usipy_sip_tm_reap_terminated(struct usipy_sip_tm *tm)
@@ -85,4 +96,67 @@ usipy_sip_tm_production_id_policy(void *arg, struct usipy_msg_heap *mhp,
         return (-1);
     }
     return (0);
+}
+
+int
+usipy_sip_tm_reply_auth(struct usipy_sip_tm *tm, size_t tx_index,
+  const struct usipy_msg *msg, const struct usipy_str *usernamep,
+  const struct usipy_str *passwordp, const struct usipy_str *qopp,
+  const struct usipy_sip_tm_extra_header *base_hdrsp, size_t nbase_hdrs)
+{
+    struct usipy_sip_tm_extra_header *hdrsp;
+    const struct usipy_str *effective_qopp;
+    const struct usipy_sip_hdr *chp;
+    union usipy_sip_hdr_parsed challenge;
+    uint8_t challenge_hf_type, auth_hf_type;
+    char challenge_storage[USIPY_SIP_TM_CHALLENGE_SCRATCH];
+    char auth_storage[1024];
+    size_t auth_cpts[4];
+    struct usipy_msg_heap challenge_heap, auth_heap;
+    int rval;
+
+    if (tm == NULL || msg == NULL || usernamep == NULL || passwordp == NULL ||
+      (nbase_hdrs != 0 && base_hdrsp == NULL)) {
+        return (USIPY_SIP_TM_ERR_INVAL);
+    }
+    switch (msg->sline.parsed.sl.status.code) {
+    case 401:
+        challenge_hf_type = USIPY_HF_WWWAUTHENTICATE;
+        auth_hf_type = USIPY_HF_AUTHORIZATION;
+        break;
+
+    case 407:
+        challenge_hf_type = USIPY_HF_PROXYAUTHENTICATE;
+        auth_hf_type = USIPY_HF_PROXYAUTHORIZATION;
+        break;
+
+    default:
+        return (USIPY_SIP_TM_ERR_UNSUPPORTED);
+    }
+    chp = usipy_sip_msg_first_hdr(msg, challenge_hf_type);
+    if (chp == NULL) {
+        return (USIPY_SIP_TM_ERR_NOT_FOUND);
+    }
+    /*
+     * The challenge parsed (if msg hasn't) into a scratch of its own, not
+     * to take any of the room of the answer's heap.
+     */
+    usipy_msg_heap_init(&challenge_heap, challenge_storage,
+      sizeof(challenge_storage), NULL, 0);
+    if (usipy_sip_msg_hdr_parse_ro(msg, chp, &challenge_heap, &challenge) != 0) {
+        return (USIPY_SIP_TM_ERR_PARSE);
+    }
+    usipy_msg_heap_init(&auth_heap, auth_storage, sizeof(auth_storage),
+      auth_cpts, sizeof(auth_cpts) / sizeof(auth_cpts[0]));
+    effective_qopp = (challenge.auth->qop.l != 0 ? qopp : NULL);
+    hdrsp = __builtin_alloca(sizeof(*hdrsp) * (nbase_hdrs + 1));
+    if (nbase_hdrs != 0) {
+        memcpy(hdrsp, base_hdrsp, sizeof(*hdrsp) * nbase_hdrs);
+    }
+    rval = usipy_sip_tm_gen_authz_hf(tm, tx_index, auth_hf_type, &auth_heap,
+      challenge.auth, usernamep, passwordp, NULL, effective_qopp, &hdrsp[nbase_hdrs]);
+    if (rval == USIPY_SIP_TM_OK) {
+        rval = usipy_sip_tm_next_transaction(tm, tx_index, NULL, hdrsp, nbase_hdrs + 1);
+    }
+    return (rval);
 }
