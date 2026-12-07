@@ -15,6 +15,8 @@
 #define FUZZ_SIP_REC_F_IPV6    0x01	/* flags bit 0: peer is IPv6 */
 /* flags bit 1, registrar build only: an hour after the record before */
 #define FUZZ_SIP_REC_F_LATER   0x02
+/* flags bit 2, registrar build only: the record's handled with replace */
+#define FUZZ_SIP_REC_F_REPLACE 0x04
 #define FUZZ_SIP_REC_HDR_V4    (1 + 4 + 2)
 #define FUZZ_SIP_REC_HDR_V6    (1 + 16 + 2)
 /* Largest payload dispatched: the POSIX CLIs' receive buffer size. */

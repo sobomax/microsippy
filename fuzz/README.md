@@ -26,7 +26,9 @@ length-prefix: bytes b0..bn; every byte except the last is 255, and
                len(body) = b0 + ... + bn + 1   (e.g. 0x04 -> 5 bytes,
                0xff 0x0e -> 270 bytes)
 body    = flags  addr  port  payload
-flags   = 1 byte; bit 0 set: IPv6 peer, clear: IPv4 peer; other bits unused
+flags   = 1 byte; bit 0 set: IPv6 peer, clear: IPv4 peer; registrar
+          build only: bit 1 set: an hour after the record before, bit 2
+          set: handled by the registrar with replace; other bits unused
 addr    = 4 bytes (IPv4) or 16 bytes (IPv6), network byte order
 port    = 2 bytes, big-endian
 payload = the packet bytes, passed to the TM unchanged (0..2048 bytes)

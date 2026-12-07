@@ -36,7 +36,9 @@
  * responses built and handed to a callback that sends nothing, and its
  * terminated transactions reaped. A record with FUZZ_SIP_REC_F_LATER in
  * its flags arrives an hour after the one before it, so that bindings
- * expire and are reaped.
+ * expire and are reaped; one with FUZZ_SIP_REC_F_REPLACE is handled by
+ * the registrar with replace, its 200 checked to leave the bindings of
+ * its address of record those of its own Contacts.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -79,6 +81,8 @@ struct fuzz_registrar {
     struct usipy_sip_registrar_binding bindings[FUZZ_REGISTRAR_NBINDINGS];
     struct usipy_sip_registrar_binding before[FUZZ_REGISTRAR_NBINDINGS];
     size_t nchanged;
+    size_t nbound;
+    struct usipy_sip_registrar_binding last_bound;
 };
 
 static void
@@ -89,6 +93,36 @@ fuzz_registrar_changed(void *arg, const struct usipy_sip_registrar_binding *bp)
     FUZZ_REQUIRE(bp >= frp->bindings &&
       bp < frp->bindings + FUZZ_REGISTRAR_NBINDINGS && bp->valid);
     frp->nchanged++;
+}
+
+static void
+fuzz_registrar_bound(void *arg, const struct usipy_sip_registrar_binding *bp)
+{
+    struct fuzz_registrar *frp = arg;
+
+    fuzz_registrar_changed(arg, bp);
+    frp->nbound++;
+    frp->last_bound = *bp;
+}
+
+/*
+ * The table after a 200 of replace that bound a Contact: the bindings of
+ * its address of record are its own, of its Call-ID and CSeq
+ */
+static void
+fuzz_registrar_check_replaced(const struct fuzz_registrar *frp)
+{
+    const struct usipy_sip_registrar_binding *lbp = &frp->last_bound;
+
+    for (size_t i = 0; i < FUZZ_REGISTRAR_NBINDINGS; i++) {
+        const struct usipy_sip_registrar_binding *bp = &frp->bindings[i];
+
+        if (!bp->valid || bp->aor_len != lbp->aor_len ||
+          memcmp(bp->aor, lbp->aor, lbp->aor_len) != 0)
+            continue;
+        FUZZ_REQUIRE(bp->cseq == lbp->cseq && bp->call_id_len == lbp->call_id_len &&
+          memcmp(bp->call_id, lbp->call_id, lbp->call_id_len) == 0);
+    }
 }
 
 /* The table after a 200: each binding live, of a bound size, and once */
@@ -145,6 +179,7 @@ fuzz_registrar_request(void *arg, const struct usipy_sip_tm_handle_incoming_in *
     usipy_sip_registrar_reap(&frp->reg, hin->now_ms);
     memcpy(frp->before, frp->bindings, sizeof(frp->before));
     frp->nchanged = 0;
+    frp->nbound = 0;
     rval = usipy_sip_registrar_handle(&frp->reg, hin->tm, hin, msg,
       &tx_index);
     txp = usipy_sip_tm_get_transaction(hin->tm, tx_index);
@@ -160,6 +195,8 @@ fuzz_registrar_request(void *arg, const struct usipy_sip_tm_handle_incoming_in *
     }
     fuzz_sip_recv_last.nregister_ok++;
     fuzz_registrar_check_table(frp, hin->now_ms);
+    if (frp->reg.replace && frp->nbound != 0)
+        fuzz_registrar_check_replaced(frp);
 }
 
 static int
@@ -281,7 +318,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 #ifdef FUZZ_SIP_RECV_REGISTRAR
     memset(&fr, '\0', sizeof(fr));
     fr.cbs = (struct usipy_sip_registrar_callbacks){.arg = &fr,
-      .bound = fuzz_registrar_changed, .unbound = fuzz_registrar_changed};
+      .bound = fuzz_registrar_bound, .unbound = fuzz_registrar_changed};
     fr.reg = (struct usipy_sip_registrar){.bindings = fr.bindings,
       .nbindings = FUZZ_REGISTRAR_NBINDINGS, .max_expires = 7200,
       .min_expires = 60, .callbacks = &fr.cbs};
@@ -321,6 +358,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 #ifdef FUZZ_SIP_RECV_REGISTRAR
         if ((chunk.data[0] & FUZZ_SIP_REC_F_LATER) != 0)
             now_ms += FUZZ_REGISTRAR_LATER_MS;
+        fr.reg.replace = (chunk.data[0] & FUZZ_SIP_REC_F_REPLACE) != 0;
 #endif
         memset(&hin, '\0', sizeof(hin));
         hin.now_ms = now_ms++;

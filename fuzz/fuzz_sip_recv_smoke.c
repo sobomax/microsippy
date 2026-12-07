@@ -37,14 +37,19 @@ struct peer {
     const char *host;
     uint16_t port;
     int later;			/* FUZZ_SIP_REC_F_LATER */
+    int replace;		/* FUZZ_SIP_REC_F_REPLACE */
 };
 
 static const struct peer peers[2] = {
-    {0, "192.0.2.10", 5060, 0},
-    {1, "2001:db8::20", 5070, 0},
+    {0, "192.0.2.10", 5060, 0, 0},
+    {1, "2001:db8::20", 5070, 0, 0},
 };
 #ifdef FUZZ_SIP_RECV_REGISTRAR
-static const struct peer later_peer = {0, "192.0.2.10", 5060, 1};
+static const struct peer later_peer = {0, "192.0.2.10", 5060, 1, 0};
+static const struct peer replace_peers[2] = {
+    {0, "192.0.2.10", 5060, 0, 1},
+    {1, "2001:db8::20", 5070, 0, 1},
+};
 #endif
 
 struct rec {
@@ -178,7 +183,8 @@ add_record(struct stream *s, const struct peer *pp, const uint8_t *payload,
     hdr[0] = (uint8_t)n;
     put(s, hdr, 1);
     hdr[0] = (pp->v6 ? FUZZ_SIP_REC_F_IPV6 : 0) |
-      (pp->later ? FUZZ_SIP_REC_F_LATER : 0);
+      (pp->later ? FUZZ_SIP_REC_F_LATER : 0) |
+      (pp->replace ? FUZZ_SIP_REC_F_REPLACE : 0);
     if (inet_pton(pp->v6 ? AF_INET6 : AF_INET, pp->host, hdr + 1) != 1)
         die("bad peer %s", pp->host);
     hdr[1 + alen] = (uint8_t)(pp->port >> 8);
@@ -413,6 +419,19 @@ main(int argc, char **argv)
         run_whole("later.stream", &later, 0);
         save(outdir, "later.stream", &later);
         stream_free(&later);
+    }
+    {
+        struct stream replace = {0};
+
+        /* The files again, handled with replace */
+        for (size_t i = 0; i < multi.nrecs; i++)
+            add_record(&replace, &replace_peers[i % 2], multi.recs[i].payload,
+              multi.recs[i].len);
+        run_whole("replace.stream", &replace, 0);
+        if (fuzz_sip_recv_last.nregister_ok == 0)
+            die("replace.stream: no REGISTER answered 200");
+        save(outdir, "replace.stream", &replace);
+        stream_free(&replace);
     }
 #endif
     save(outdir, "multi.stream", &multi);

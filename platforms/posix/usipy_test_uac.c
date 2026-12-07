@@ -21,6 +21,7 @@
 #include "usipy_sip_hdr_onetoken.h"
 #include "usipy_sip_hdr_via.h"
 #include "usipy_sip_method_db.h"
+#include "usipy_sip_msg_priv.h"
 #include "usipy_sip_res.h"
 #include "usipy_sip_tid.h"
 #include "usipy_sip_uri.h"
@@ -293,6 +294,31 @@ test_register_expires_helpers(void)
       USIPY_HFT_MASK(USIPY_HF_CONTACT), 0, contact_hdrs), 0);
     assert(contact_hdrs->nhdrs == 2);
 
+    /*
+     * A header of a kind the message has parsed is the message's parse, no
+     * heap taken: not even with one too small for it. One it hasn't is parsed
+     * into the heap given, the message left as it was.
+     */
+    {
+        const struct usipy_sip_hdr *shp;
+        union usipy_sip_hdr_parsed parsed;
+        struct usipy_msg_heap heap;
+        char scratch[8];
+        const uint64_t pmask = msg->hdr_masks.parsed;
+
+        usipy_msg_heap_init(&heap, scratch, sizeof(scratch), NULL, 0);
+        shp = usipy_sip_msg_first_hdr(msg, USIPY_HF_CONTACT);
+        assert(shp == contact_hdrs->hdrsp[0]);
+        ASSERT_CALL_EQ(usipy_sip_msg_hdr_parse_ro(msg, shp, &heap, &parsed), 0);
+        assert(parsed.contact == shp->parsed.contact);
+        shp = usipy_sip_msg_first_hdr(msg, USIPY_HF_EXPIRES);
+        assert(shp != NULL && !USIPY_MSG_HDR_PARSED(msg, USIPY_HF_EXPIRES));
+        ASSERT_CALL_EQ(usipy_sip_msg_hdr_parse_ro(msg, shp, &heap, &parsed), 0);
+        assert(parsed.generic->l == 3 && memcmp(parsed.generic->s.ro, "300", 3) == 0);
+        assert(msg->hdr_masks.parsed == pmask);
+        assert(usipy_sip_msg_first_hdr(msg, USIPY_HF_AUTHORIZATION) == NULL);
+    }
+
     ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires),
       0);
     assert(expires == 120);
@@ -323,6 +349,62 @@ test_register_expires_helpers(void)
     assert(msg != NULL);
     ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires),
       -1);
+    usipy_sip_msg_dtor(msg);
+
+    /*
+     * Of a response not parsed: the Contacts and the Expires parsed into
+     * the call's scratch, the response left as it was, one Contact it
+     * can't make out skipped.
+     */
+    static const char rawmsg[] =
+      "SIP/2.0 200 OK\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-c\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-1@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "Contact: <sip:bob@example.test;transport=udp>;expires=60;q=0.5\r\n"
+      "Contact: <sip:alice@>;expires=30\r\n"
+      "Contact: <sip:alice@example.test:5070>;expires=90\r\n"
+      "Expires: 300\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n";
+    msg = usipy_sip_msg_ctor_fromwire(rawmsg, sizeof(rawmsg) - 1, &perr);
+    assert(msg != NULL);
+    const uint64_t parsed = msg->hdr_masks.parsed;
+    const size_t remaining = usipy_msg_heap_remaining(&msg->heap);
+    {
+        union usipy_sip_hdr_parsed cparsed;
+        struct usipy_msg_heap heap;
+        char scratch[8];
+
+        /* A Contact not parsed, a heap too small for it: it can't be */
+        usipy_msg_heap_init(&heap, scratch, sizeof(scratch), NULL, 0);
+        ASSERT_CALL_EQ(usipy_sip_msg_hdr_parse_ro(msg,
+          usipy_sip_msg_first_hdr(msg, USIPY_HF_CONTACT), &heap, &cparsed), -1);
+    }
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires), 0);
+    assert(expires == 90);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &carol, &expires), 0);
+    assert(expires == 300);
+    assert(msg->hdr_masks.parsed == parsed);
+    assert(usipy_msg_heap_remaining(&msg->heap) == remaining);
+    usipy_sip_msg_dtor(msg);
+
+    /* No Contact: no binding, whatever the Expires */
+    static const char nocontact[] =
+      "SIP/2.0 200 OK\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-d\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-1@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "Expires: 300\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n";
+    msg = usipy_sip_msg_ctor_fromwire(nocontact, sizeof(nocontact) - 1, &perr);
+    assert(msg != NULL);
+    ASSERT_CALL_EQ(usipy_sip_register_res_expires(msg, &alice, &expires), -1);
     usipy_sip_msg_dtor(msg);
 }
 
@@ -1249,6 +1331,70 @@ invite_tm_ctor(int *sockp)
     tm = usipy_sip_tm_ctor(&tm_ctorp);
     assert(tm != NULL);
     return (tm);
+}
+
+/*
+ * A 401 of no WWW-Authenticate, a 407 of no Proxy-Authenticate (but of a
+ * WWW-Authenticate): no challenge to answer. Another response: not one to
+ * answer at all.
+ */
+static void
+test_reply_auth_not_found(void)
+{
+    static const char *const raws[] = {
+      "SIP/2.0 401 Unauthorized\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-na\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-na@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "Proxy-Authenticate: Digest realm=\"example.test\", nonce=\"abc\"\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n",
+      "SIP/2.0 407 Proxy Authentication Required\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-na\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-na@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "WWW-Authenticate: Digest realm=\"example.test\", nonce=\"abc\"\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n",
+      "SIP/2.0 403 Forbidden\r\n"
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-na\r\n"
+      "From: <sip:alice@example.test>;tag=f1\r\n"
+      "To: <sip:alice@example.test>;tag=t1\r\n"
+      "Call-ID: reg-na@example.test\r\n"
+      "CSeq: 1 REGISTER\r\n"
+      "WWW-Authenticate: Digest realm=\"example.test\", nonce=\"abc\"\r\n"
+      "Content-Length: 0\r\n"
+      "\r\n",
+    };
+    static const int rvals[] = {
+      USIPY_SIP_TM_ERR_NOT_FOUND, USIPY_SIP_TM_ERR_NOT_FOUND,
+      USIPY_SIP_TM_ERR_UNSUPPORTED,
+    };
+    const struct usipy_str user = USIPY_2STR("alice");
+    const struct usipy_str pass = USIPY_2STR("secret");
+    struct usipy_msg_parse_err perr = USIPY_MSG_PARSE_ERR_init;
+    struct usipy_sip_tm *tm;
+    int sock;
+
+    tm = invite_tm_ctor(&sock);
+    for (size_t i = 0; i < sizeof(raws) / sizeof(raws[0]); i++) {
+        struct usipy_msg *msg;
+        uint64_t pmask;
+
+        msg = usipy_sip_msg_ctor_fromwire(raws[i], strlen(raws[i]), &perr);
+        assert(msg != NULL);
+        pmask = msg->hdr_masks.parsed;
+        ASSERT_CALL_EQ(usipy_sip_tm_reply_auth(tm, 0, msg, &user, &pass, NULL,
+          NULL, 0), rvals[i]);
+        assert(msg->hdr_masks.parsed == pmask);
+        usipy_sip_msg_dtor(msg);
+    }
+    usipy_sip_tm_dtor(tm);
+    close(sock);
 }
 
 static struct usipy_msg *
@@ -3676,6 +3822,7 @@ main(void)
     test_nameaddr_build_empty();
     test_hdr_db_lookup_unknown();
     test_register_expires_helpers();
+    test_reply_auth_not_found();
     test_production_id_policy();
     test_invite_pr_timeout();
     test_invite_runtime_after_retry();

@@ -658,6 +658,76 @@ test_registrar_wildcard(void)
 }
 
 /*
+ * With replace, a REGISTER that binds a Contact removes the other bindings
+ * of its address of record, held to the order of their Call-ID's CSeq,
+ * and its Contacts can take their slots; one that binds none (a query, an
+ * expires of 0) leaves them
+ */
+static void
+test_registrar_replace(void)
+{
+    const struct usipy_str alice = USIPY_2STR("alice");
+    const struct usipy_sip_registrar_binding *bp;
+    struct reg_fixture f;
+
+    reg_fixture_init(&f, 3);
+    f.reg.replace = true;
+    assert(reg_request(&f, "r1", "alice", "c1", 1,
+      "Contact: <sip:alice@192.0.2.10:5062>, <sip:alice@192.0.2.11>\r\n") == 200);
+    assert(reg_nbindings(&f, "alice") == 2 && f.nbound == 2);
+    assert(reg_request(&f, "r2", "bob", "c2", 1, "Contact: <sip:bob@192.0.2.20>\r\n") == 200);
+    /* Another UA of alice's, the table full: its Contact, and only it */
+    assert(reg_request(&f, "r3", "alice", "c3", 1,
+      "Contact: <sip:alice@192.0.2.12:5070>;expires=300\r\n") == 200);
+    assert(reg_resp_has(&f, "\r\nContact: <sip:alice@192.0.2.12:5070>;expires=300\r\n"));
+    assert(raw_count(f.resp, f.resp_len, "\r\nContact: ") == 1);
+    assert(f.nunbound == 2 && f.nbound == 4);
+    bp = usipy_sip_registrar_find(&f.reg, &alice, NULL);
+    assert(bp != NULL && usipy_sip_registrar_find(&f.reg, &alice, bp) == NULL);
+    assert(bp->target.port == 5070);
+    assert(reg_nbindings(&f, "bob") == 1);
+    /* Of the binding's Call-ID and no higher a CSeq: 400, nothing changed */
+    assert(reg_request(&f, "r4", "alice", "c3", 1, "Contact: <sip:alice@192.0.2.13>\r\n") == 400);
+    assert(reg_nbindings(&f, "alice") == 1 && f.nunbound == 2 && f.nbound == 4);
+    /* Its refresh: updated, nothing removed */
+    assert(reg_request(&f, "r5", "alice", "c3", 2,
+      "Contact: <sip:alice@192.0.2.12:5070>;expires=300\r\n") == 200);
+    assert(reg_nbindings(&f, "alice") == 1 && f.nunbound == 2 && f.nbound == 5);
+    /* A query, an expires of 0 of a Contact not bound: nothing removed */
+    assert(reg_request(&f, "r6", "alice", "c1", 2, "") == 200);
+    assert(reg_resp_has(&f, "\r\nContact: <sip:alice@192.0.2.12:5070>;expires=300\r\n"));
+    assert(reg_request(&f, "r7", "alice", "c1", 3,
+      "Contact: <sip:alice@192.0.2.10:5062>;expires=0\r\n") == 200);
+    assert(reg_nbindings(&f, "alice") == 1 && f.nunbound == 2);
+    /* The first UA back: the other's removed */
+    assert(reg_request(&f, "r8", "alice", "c1", 4, "Contact: <sip:alice@192.0.2.10:5062>\r\n") == 200);
+    bp = usipy_sip_registrar_find(&f.reg, &alice, NULL);
+    assert(bp != NULL && usipy_sip_registrar_find(&f.reg, &alice, bp) == NULL);
+    assert(bp->target.port == 5062 && f.nunbound == 3 && f.nbound == 6);
+    assert(reg_nbindings(&f, "bob") == 1);
+    /* Without replace: added to */
+    f.reg.replace = false;
+    assert(reg_request(&f, "r9", "alice", "c3", 3, "Contact: <sip:alice@192.0.2.12:5070>\r\n") == 200);
+    assert(reg_nbindings(&f, "alice") == 2 && f.nunbound == 3 && f.nbound == 7);
+    /*
+     * One REGISTER of an expires of 0 of one Contact and a new Contact:
+     * that one removed, the new one bound, the other UA's replaced
+     */
+    f.reg.replace = true;
+    assert(reg_request(&f, "r10", "alice", "c1", 5,
+      "Contact: <sip:alice@192.0.2.10:5062>;expires=0, <sip:alice@192.0.2.14:5074>\r\n") == 200);
+    assert(raw_count(f.resp, f.resp_len, "\r\nContact: ") == 1);
+    bp = usipy_sip_registrar_find(&f.reg, &alice, NULL);
+    assert(bp != NULL && usipy_sip_registrar_find(&f.reg, &alice, bp) == NULL);
+    assert(bp->target.port == 5074 && f.nunbound == 5 && f.nbound == 8);
+    /* "*" with replace: as without, all of them removed, no other's */
+    assert(reg_request(&f, "r11", "alice", "c1", 6, "Contact: *\r\nExpires: 0\r\n") == 200);
+    assert(reg_nbindings(&f, "alice") == 0 && f.nunbound == 6 && f.nbound == 8);
+    assert(reg_nbindings(&f, "bob") == 1);
+    reg_fixture_fini(&f);
+}
+
+/*
  * A Contact's expires under min_expires: the 423 of its Min-Expires;
  * an Expires of 0's not under it
  */
@@ -900,6 +970,7 @@ main(void)
     test_registrar_empty_host();
     test_registrar_send_fail();
     test_registrar_wildcard();
+    test_registrar_replace();
     test_registrar_ipv6();
     test_registrar_target_owned();
     test_registrar_reap();
