@@ -37,7 +37,10 @@ the binding's own bytes, which `usipy_sip_registrar_binding_target()`
 makes a TM address of, always for UDP; a host name, which the registrar
 doesn't resolve, gives none. A `max_expires`, if any, is at least the
 `min_expires`. Bindings are reaped by `usipy_sip_registrar_reap()` of
-their expires.
+their expires. With `replace`, a REGISTER that binds a Contact removes
+the address of record's other bindings: one UA's Contacts at a time,
+those of the last REGISTER. The last REGISTER wins: a late one of an old
+UA, of another Call-ID, removes the newer UA's bindings.
 
 ## Fuzzing
 With `USIPY_FUZZ=ON` the build gives the libFuzzer harnesses
