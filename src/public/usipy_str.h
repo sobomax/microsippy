@@ -76,4 +76,5 @@ int usipy_str_eq(const struct usipy_str *, const struct usipy_str *);
     USIPY_LOGI(log_tag, "%s%s." #sname "[%d] = \"%.*s\"=\"%.*s\"", log_pref, \
       canname, idx, USIPY_SFMT(&vp->sname[i].token), USIPY_SFMT(&vp->sname[i].value))
 #define DUMP_UINT(vp, sname, canname) \
-    USIPY_LOGI(log_tag, "%s%s." #sname " = %u", log_pref, canname, vp->sname)
+    USIPY_LOGI(log_tag, "%s%s." #sname " = %u", log_pref, canname, \
+      (unsigned int)vp->sname)

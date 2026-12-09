@@ -729,7 +729,7 @@ usipy_sip_tm_uas_build_response_cb(void *arg, char *buf, size_t len)
     APPEND_MEM(USIPY_CRLF, USIPY_CRLF_LEN);
     APPEND_STR(&cseq_hfp->name);
     APPEND_STR(&colon_sp);
-    rval = snprintf(buf + off, len - off, "%u %.*s", tp->cache.cseq.val,
+    rval = snprintf(buf + off, len - off, "%u %.*s", (unsigned int)tp->cache.cseq.val,
       USIPY_SFMT(&usipy_method_db[tp->cache.method_type].name));
     if (rval < 0 || (size_t)rval >= len - off) {
         return (-1);

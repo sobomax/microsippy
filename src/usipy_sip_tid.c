@@ -97,7 +97,8 @@ MurmurHash3_32(const void *key, size_t len, uint32_t seed, uint32_t *out)
 }
 
 #define DUMP_UINTHEX(sname) \
-    USIPY_LOGI(log_tag, "%s." #sname " = 0x%.8x", log_pref, tp->sname)
+    USIPY_LOGI(log_tag, "%s." #sname " = 0x%.8x", log_pref, \
+      (unsigned int)tp->sname)
 
 void
 usipy_sip_tid_dump(const struct usipy_sip_tid *tp, const char *log_tag,

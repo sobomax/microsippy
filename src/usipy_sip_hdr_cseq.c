@@ -19,7 +19,7 @@ usipy_sip_hdr_cseq_parse(struct usipy_msg_heap *mhp,
   const struct usipy_str *hvp)
 {
     struct usipy_str s1, s2;
-    uint32_t r;
+    unsigned int r;
     union usipy_sip_hdr_parsed usp = {.cseq = NULL};
 
     if (usipy_str_splitlws(hvp, &s1, &s2) != 0) {
@@ -47,7 +47,7 @@ usipy_sip_hdr_cseq_build(const union usipy_sip_hdr_parsed *up, char *buf, size_t
     USIPY_DASSERT(up->cseq->method != NULL);
     USIPY_DASSERT(up->cseq->method->cantype != USIPY_SIP_METHOD_generic);
     USIPY_DASSERT(up->cseq->method->name.l != 0);
-    rval = snprintf(buf, len, "%u %.*s", up->cseq->val,
+    rval = snprintf(buf, len, "%u %.*s", (unsigned int)up->cseq->val,
       USIPY_SFMT(&up->cseq->method->name));
     if (rval < 0 || (size_t)rval >= len) {
         return (-1);

@@ -103,7 +103,7 @@ usipy_sip_hdr_authz_gen_cnonce(char buf[9], struct usipy_str *dstp)
         return (-1);
     }
     usec_now = (uint32_t)((uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec);
-    if (snprintf(buf, 9, "%08x", usec_now) != 8) {
+    if (snprintf(buf, 9, "%08x", (unsigned int)usec_now) != 8) {
         return (-1);
     }
     dstp->s.ro = buf;

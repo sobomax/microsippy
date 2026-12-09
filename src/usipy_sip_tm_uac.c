@@ -423,7 +423,7 @@ usipy_sip_tm_prepare_default_ids(struct usipy_sip_tm_txi *tp, size_t tx_index,
     USIPY_DASSERT(outp != NULL);
 
     if (usipy_msg_heap_sprintf(&tp->scratch, &outp->branch, "z9hG4bK-%u-%u",
-      (unsigned int)tx_index, tp->cache.cseq.val) != 0) {
+      (unsigned int)tx_index, (unsigned int)tp->cache.cseq.val) != 0) {
         return (USIPY_SIP_TM_ERR_NOSPC);
     }
     if (usipy_msg_heap_sprintf(&tp->scratch, &outp->local_tag, "t%u",
@@ -1212,7 +1212,7 @@ usipy_sip_tm_build_request(struct usipy_sip_tm_txi *tp, size_t tx_index,
     contact.nameaddr.addr_spec = tp->cache.uac.contact_uri;
     if (tp->cache.uac.include_contact != 0 && tp->cache.uac.contact_expires != 0) {
         if (usipy_msg_heap_sprintf(&tp->scratch, &expires, "%u",
-          tp->cache.uac.contact_expires) != 0) {
+          (unsigned int)tp->cache.uac.contact_expires) != 0) {
             return (USIPY_SIP_TM_ERR_NOSPC);
         }
         contact.nameaddr.nparams = 1;
@@ -1221,7 +1221,7 @@ usipy_sip_tm_build_request(struct usipy_sip_tm_txi *tp, size_t tx_index,
     }
     if (include_expires) {
         if (usipy_msg_heap_sprintf(&tp->scratch, &expires, "%u",
-          tp->cache.uac.invite_expires) != 0) {
+          (unsigned int)tp->cache.uac.invite_expires) != 0) {
             return (USIPY_SIP_TM_ERR_NOSPC);
         }
     }
