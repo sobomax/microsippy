@@ -230,6 +230,25 @@ jobs:
             -t esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}" \
             esp32-src/
 
+      - name: Summarize linked SIP firmware size
+        env:
+          PORT: ${{ matrix.registrar_port }}
+        run: |
+          set -eo pipefail
+          docker run --rm --entrypoint bash "esp32-qemu:${GITHUB_RUN_ID}-${PORT}" -ec '
+            . "$IDF_PATH/export.sh" >/dev/null
+            cd /work/src/platforms/freertos/esp32/build
+            python -m esp_idf_size --archives --format json sip_guest.map
+          ' | jq -er --arg port "$PORT" '
+            .["libmicrosippy.a"] // error("SIP archive missing from firmware link map") |
+            "### ESP32 SIP footprint — registrar port \($port)", "",
+            "Linked `libmicrosippy.a` in `sip_guest.elf`; excludes the sample application, ESP-IDF, and runtime heap/stack.", "",
+            "| Section or total | Bytes |", "|---|---:|",
+            (to_entries[] | select(.key | startswith(".")) | "| `\(.key)` | \(.value) |"),
+            "| **Total flash** | **\(.flash_total)** |",
+            "| **Static RAM** | **\(.ram_st_total)** |"
+          ' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the ESP32 test
         env:
           ESP32_REGISTRAR_PORT: ${{ matrix.registrar_port }}
