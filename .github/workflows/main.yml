@@ -230,24 +230,17 @@ jobs:
             -t esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}" \
             esp32-src/
 
-      - name: Summarize linked SIP firmware size
+      - name: Measure linked SIP firmware size
         env:
           PORT: ${{ matrix.registrar_port }}
         run: |
           set -eo pipefail
+          mkdir -p esp32-evidence
           docker run --rm --entrypoint bash "esp32-qemu:${GITHUB_RUN_ID}-${PORT}" -ec '
             . "$IDF_PATH/export.sh" >/dev/null
             cd /work/src/platforms/freertos/esp32/build
             python -m esp_idf_size --archives --format json sip_guest.map
-          ' | jq -er --arg port "$PORT" '
-            .["libmicrosippy.a"] // error("SIP archive missing from firmware link map") |
-            "### ESP32 SIP footprint — registrar port \($port)", "",
-            "Linked `libmicrosippy.a` in `sip_guest.elf`; excludes the sample application, ESP-IDF, and runtime heap/stack.", "",
-            "| Section or total | Bytes |", "|---|---:|",
-            (to_entries[] | select(.key | startswith(".")) | "| `\(.key)` | \(.value) |"),
-            "| **Total flash** | **\(.flash_total)** |",
-            "| **Static RAM** | **\(.ram_st_total)** |"
-          ' >> "$GITHUB_STEP_SUMMARY"
+          ' | jq -e '."libmicrosippy.a" // error("SIP archive missing from firmware link map")' > esp32-evidence/footprint.json
 
       - name: Run the ESP32 test
         env:
@@ -278,3 +271,18 @@ jobs:
           docker rmi -f esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}" 2>/dev/null || true
           docker builder prune -f 2>/dev/null || true
           df -h /
+
+  esp32-footprint:
+    name: ESP32 SIP footprint
+    needs: esp32
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: esp32-evidence-port-*
+          path: reports
+      - name: Compare linked SIP footprints and publish one summary
+        run: |
+          python3 platforms/qemu/compare-footprints.py \
+            reports/esp32-evidence-port-{5060,5061}/footprint.json >> "$GITHUB_STEP_SUMMARY"
