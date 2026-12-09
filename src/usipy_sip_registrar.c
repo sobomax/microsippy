@@ -79,7 +79,7 @@ static bool
 usipy_sip_registrar_bstr_eq(const char *bs, size_t bl, const struct usipy_str *sp)
 {
 
-    return (bl == sp->l && memcmp(bs, sp->s.ro, bl) == 0);
+    return (bl == sp->l && (bl == 0 || memcmp(bs, sp->s.ro, bl) == 0));
 }
 
 static bool
