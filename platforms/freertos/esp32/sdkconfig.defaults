@@ -1,0 +1,13 @@
+# ESP32 SIP guest: Ethernet is the ESP32's OpenEthernet (OpenEth) peripheral,
+# emulated by QEMU's "esp32" machine behind slirp user-mode networking.
+CONFIG_ETH_USE_OPENETH=y
+
+# The guest is a small client; keep the image lean and the logs readable.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# No Wi-Fi, no BT: the guest only needs the TCP/IP stack and OpenEth.
+CONFIG_ESP_WIFI_ENABLED=n
+
+# app_main carries the SIP run loop with a 2 KiB receive buffer.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

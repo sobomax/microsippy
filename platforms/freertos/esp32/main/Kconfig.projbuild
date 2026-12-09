@@ -1,0 +1,26 @@
+menu "ESP32 SIP guest"
+
+config GUEST_SIP_HOST
+    string "Host (registrar/UAS) address the guest targets"
+    default "10.0.2.2"
+    help
+      The address of the host-side MicroSIP service as seen from the
+      guest. Under QEMU slirp user-mode networking (-nic
+      user,model=open_eth) 10.0.2.2 is the host itself, so the default
+      targets the host's loopback registrar.
+
+config GUEST_SIP_PORT
+    int "Host SIP port"
+    default 5060
+    range 1 65535
+
+config GUEST_SIP_LOCAL_PORT
+    int "Local SIP port the guest binds"
+    default 5070
+    range 1 65535
+
+config GUEST_SIP_USER
+    string "SIP user (the guest's address of record)"
+    default "guest"
+
+endmenu
