@@ -12,7 +12,10 @@
  *   2. REGISTER with the sample guest registration client
  *      (usipy_sip_register) to the host's registrar, whose address is
  *      configurable (GUEST_SIP_HOST / GUEST_SIP_PORT), and check the
- *      matching 200.
+ *      matching 200: its stored Contact (the guest's own URI, parsed
+ *      from the response's Contact header) and its granted expires
+ *      (from the response's Contact's expires parameter or its Expires
+ *      header, both within the guest's requested range).
  *
  * The host then verifies the stored binding with a query of its own
  * (usipy_registrar_query), which is not part of this firmware.
@@ -35,11 +38,13 @@
 #include "lwip/sockets.h"
 
 #include "public/microsippy.h"
+#include "public/usipy_sip_register.h"
 #include "public/usipy_sip_ua_utils.h"
 #include "public/usipy_sip_tm_sockaddr.h"
 #include "usipy_sip_hdr.h"
 #include "usipy_sip_hdr_cseq.h"
 #include "usipy_sip_hdr_db.h"
+#include "usipy_sip_hdr_nameaddr.h"
 #include "usipy_sip_method_db.h"
 #include "usipy_sip_res.h"
 
@@ -69,7 +74,9 @@ static struct {
     int incoming_pass;
     int incoming_fail;
     size_t incoming_tx;
-    int incoming_final_pending;
+    int incoming_final_pending;  /* the 486 is to be queued on the next run */
+    int incoming_final_queued;   /* queued; the TM transmits it on a tm_run */
+    int incoming_final_sent;     /* socket_send_to sent it, for our tx */
     int stop;
 } g;
 
@@ -105,18 +112,25 @@ static int
 socket_send_to(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
   const struct usipy_sip_tm_outbound *outp)
 {
+    static const char final486[] = "SIP/2.0 486 ";
     struct sockaddr_storage ss;
     socklen_t slen = sizeof(ss);
     ssize_t sent;
 
     (void)arg;
-    (void)tx_index;
     (void)txp;
     if (usipy_sip_tm_addr_to_sockaddr(&outp->target, &ss, &slen) != 0) {
         return (-1);
     }
     sent = sendto(g.sock, outp->raw.s.ro, outp->raw.l, 0,
       (const struct sockaddr *)&ss, slen);
+    if (sent == (ssize_t)outp->raw.l && g.incoming_final_queued &&
+      tx_index == g.incoming_tx && outp->raw.l >= sizeof(final486) - 1 &&
+      memcmp(outp->raw.s.ro, final486, sizeof(final486) - 1) == 0) {
+        /* The 486 final of our incoming transaction really went out the
+         * socket: the UAS response starts with its status line. */
+        g.incoming_final_sent = 1;
+    }
     return (sent == (ssize_t)outp->raw.l ? 0 : -1);
 }
 
@@ -194,12 +208,57 @@ register_response(void *arg, size_t tx_index, const struct usipy_sip_tm_tx *txp,
     switch (result) {
     case USIPY_SIP_REGISTER_RESPONSE_ESTABLISHED: {
         char contact[80];
+        unsigned int granted = 0;
+        struct usipy_sip_hdr_match *match;
+        int cfound = 0;
 
         snprintf(contact, sizeof(contact), "sip:%s@%s:%d",
           g.user, g.local_ip, CONFIG_GUEST_SIP_LOCAL_PORT);
+        /* The 200's Contact, parsed: res_expires reads the parsed ones,
+         * and the stored URI is checked against them below. */
+        match = __builtin_alloca(USIPY_SIP_HDR_MATCH_SIZE(8));
+        match->hdrslen = 8;
+        if (usipy_sip_msg_parse_hdrs_get((struct usipy_msg *)msg,
+          USIPY_HFT_MASK(USIPY_HF_CONTACT), 0, match) != 0) {
+            ESP_LOGE(TAG, "register: the 200 has no parseable Contact");
+            g.reg_fail = 1;
+            return;
+        }
+        /* The granted expires, from the 200's parsed Contact/Expires:
+         * present, nonzero, and not above what the guest asked for. */
+        if (usipy_sip_register_res_expires(msg, &user, &granted) != 0 ||
+          granted == 0 || granted > g.reg.requested_expires) {
+            ESP_LOGE(TAG, "register: the 200 grants no valid expires "
+              "(requested %lu, granted %u)",
+              (unsigned long)g.reg.requested_expires, granted);
+            g.reg_fail = 1;
+            return;
+        }
+        for (unsigned int i = 0; i < match->nhdrs; i++) {
+            const struct usipy_sip_hdr *hp = match->hdrsp[i];
+            const struct usipy_sip_hdr_nameaddr *cp;
+
+            if (hp->hf_type->cantype != USIPY_HF_CONTACT ||
+              hp->parsed.contact == NULL) {
+                continue;
+            }
+            cp = hp->parsed.contact;
+            if (str_eq(&cp->addr_spec, contact)) {
+                cfound = 1;
+                break;
+            }
+        }
+        if (!cfound) {
+            ESP_LOGE(TAG, "register: the 200 does not store the guest's "
+              "Contact %s", contact);
+            g.reg_fail = 1;
+            return;
+        }
         g.reg_pass = 1;
         printf("ESP32-REGISTER PASS: matching 200 OK from the registrar "
-          "(granted expires %u, contact %s)\n", g.reg.expires, contact);
+          "(granted expires %u, stored Contact %s)\n", granted, contact);
+        printf("ESP32-REGISTER CONTACT %s\n", contact);
+        fflush(stdout);
         break;
     }
     case USIPY_SIP_REGISTER_RESPONSE_FINAL:
@@ -380,11 +439,15 @@ app_main(void)
      * minimal QEMU build it is not brought up before app_main. */
     (void)esp_event_loop_create_default();
 
+    /* The IP_GOT_IP handler is armed before the Ethernet driver starts,
+     * so a fast DHCP cannot win the race and the wait below cannot miss
+     * the event. */
+    g.ip_eg = xEventGroupCreate();
+    (void)esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, eth_got_ip, NULL);
+
     if (init_eth() != 0) {
         report_fail("ETH");
     }
-    g.ip_eg = xEventGroupCreate();
-    (void)esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, eth_got_ip, NULL);
     if (xEventGroupWaitBits(g.ip_eg, IP_GOT_BIT, false, true,
       pdMS_TO_TICKS(15000)) == 0) {
         report_fail("ETH");
@@ -446,7 +509,7 @@ app_main(void)
       },
       .parties_by_username = &(struct usipy_sip_tm_request_parties){
         .from = &(struct usipy_str){ .s.ro = g.user, .l = strlen(g.user) },
-        .to = &(struct usipy_str){ .s.ro = "esp32", .l = 3 },
+        .to = &(struct usipy_str){ .s.ro = "esp32", .l = 5 },
         .contact = &(struct usipy_str){ .s.ro = g.user, .l = strlen(g.user) },
       },
        .invite_expires = 10,
@@ -485,14 +548,17 @@ app_main(void)
     memset(&hin, 0, sizeof(hin));
     hin.tm = g.tm;
     hin.local = &g.local_addr;
-    hin.peer = &g.peer_addr;
     while (!g.stop) {
         char rxbuf[2048];
+        char peer_host[USIPY_SIP_TM_ADDR_HOSTBUF_SIZE];
+        struct sockaddr_storage peer_ss;
+        struct usipy_sip_tm_addr peer;
         fd_set rfds;
         struct timeval tv;
         uint64_t now_ms;
         int sel;
         ssize_t nread;
+        socklen_t peer_slen;
 
         now_ms = usipy_platform_mono_ms();
         if (now_ms >= deadline_ms) {
@@ -502,6 +568,15 @@ app_main(void)
         if (usipy_sip_tm_run(&rin, &rout) != USIPY_SIP_TM_OK) {
             g.stop = 1;
             break;
+        }
+        /* The 486 was queued on the previous pass; this tm_run just
+         * transmitted it (socket_send_to saw it go out), so the host has
+         * been answered with the 100 and the matching 486 final. */
+        if (g.incoming_final_queued && g.incoming_final_sent) {
+            g.incoming_pass = 1;
+            printf("ESP32-INCOMING PASS: answered the host INVITE with 100 "
+              "Trying + 486 (Call-ID host-invite@qemu, CSeq 1 INVITE)\n");
+            fflush(stdout);
         }
         if (g.incoming_final_pending) {
             g.incoming_final_pending = 0;
@@ -513,10 +588,10 @@ app_main(void)
                 g.incoming_fail = 1;
                 break;
             }
-            g.incoming_pass = 1;
-            printf("ESP32-INCOMING PASS: answered the host INVITE with 100 "
-              "Trying + 486 (Call-ID host-invite@qemu, CSeq 1 INVITE)\n");
-            fflush(stdout);
+            /* Queued only: the next tm_run transmits it. Until it has
+             * really gone out the socket, the run keeps servicing the TM
+             * (no early exit, even with the other steps passed). */
+            g.incoming_final_queued = 1;
         }
         if (g.invite_pass && g.reg_pass && g.incoming_pass) {
             g.stop = 1;
@@ -535,13 +610,24 @@ app_main(void)
         if (sel <= 0) {
             continue;
         }
-        nread = recv(sock, rxbuf, sizeof(rxbuf), 0);
+        memset(&peer_ss, 0, sizeof(peer_ss));
+        peer_slen = sizeof(peer_ss);
+        nread = recvfrom(sock, rxbuf, sizeof(rxbuf), 0,
+          (struct sockaddr *)&peer_ss, &peer_slen);
         if (nread <= 0) {
             continue;
+        }
+        if (usipy_sip_tm_addr_from_sockaddr((const struct sockaddr *)&peer_ss,
+          peer_slen, USIPY_SIP_TM_TRANSPORT_UDP, peer_host,
+          sizeof(peer_host), &peer) != 0) {
+            ESP_LOGE(TAG, "incoming: cannot make the sender's address");
+            g.stop = 1;
+            break;
         }
         hin.now_ms = usipy_platform_mono_ms();
         hin.buf = rxbuf;
         hin.len = (size_t)nread;
+        hin.peer = &peer;
         if (usipy_sip_tm_handle_incoming(&hin, &hout) != USIPY_SIP_TM_OK &&
           hout.error != USIPY_SIP_TM_ERR_NOT_FOUND) {
             ESP_LOGE(TAG, "incoming handling failed");

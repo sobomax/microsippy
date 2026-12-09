@@ -1,0 +1,16 @@
+# Keep the docker build context source-only: nothing from the local
+# working tree (build outputs, git metadata, evidence) may enter the
+# image. The verification build feeds the image from `git archive
+# HEAD`, which is source-only by construction.
+.git
+.gitignore
+*.log
+evidence/
+**/build/
+**/build-*/
+sdkconfig
+sdkconfig.old
+__pycache__/
+*.pyc
+Dockerfile*
+*.md

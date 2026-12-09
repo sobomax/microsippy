@@ -189,3 +189,73 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}-${{ matrix.sanitizer }}-artifacts
           path: artifacts
+
+  esp32:
+    name: ESP32 QEMU (registrar port ${{ matrix.registrar_port }})
+    runs-on: ubuntu-latest
+    concurrency:
+      group: esp32-qemu-${{ github.ref }}-${{ matrix.registrar_port }}
+      cancel-in-progress: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The default registrar, plus one non-default port to prove the
+        # build-arg/run-time configuration is wired through.
+        registrar_port: ["5060", "5061"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Free disk space (runner budget)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/mono \
+            /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean 2>/dev/null || true
+          df -h /
+
+      - name: Prepare the build context from git archive HEAD
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/esp32-src"
+          git archive HEAD | tar -x -C "${GITHUB_WORKSPACE}/esp32-src"
+          # Only committed source, no local or untracked input.
+          find "${GITHUB_WORKSPACE}/esp32-src" -maxdepth 2 -type d | sort | head
+
+      - name: Build the ESP32 image (pinned inputs only)
+        run: |
+          docker build \
+            -f esp32-src/platforms/qemu/Dockerfile \
+            --build-arg ESP32_REGISTRAR_PORT="${{ matrix.registrar_port }}" \
+            -t esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}" \
+            esp32-src/
+
+      - name: Run the ESP32 test
+        env:
+          ESP32_REGISTRAR_PORT: ${{ matrix.registrar_port }}
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/esp32-evidence"
+          docker run --rm \
+            -e ESP32_REGISTRAR_PORT="${ESP32_REGISTRAR_PORT}" \
+            -v "${GITHUB_WORKSPACE}/esp32-evidence:/out" \
+            esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}"
+          echo "=== guest.log (ESP32 lines) ==="
+          grep -E 'ESP32-|got IP' esp32-evidence/guest.log
+          echo "=== hostd.log ==="
+          cat esp32-evidence/hostd.log
+          echo "=== query.log ==="
+          cat esp32-evidence/query.log
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: esp32-evidence-port-${{ matrix.registrar_port }}
+          path: esp32-evidence/
+
+      - name: Clean up (runner disk budget)
+        if: always()
+        run: |
+          docker rmi -f esp32-qemu:"${GITHUB_RUN_ID}-${{ matrix.registrar_port }}" 2>/dev/null || true
+          docker builder prune -f 2>/dev/null || true
+          df -h /

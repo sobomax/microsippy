@@ -21,6 +21,10 @@ add_executable(usipy_test_ua "usipy_test_ua.c")
 add_executable(usipy_test_registrar "usipy_test_registrar.c")
 add_executable(usipy_register_cli "usipy_register_cli.c" "usipy_tm_uac_cli.c")
 add_executable(ua_cli "ua_cli.c" "usipy_tm_uac_cli.c")
+# The host side of the ESP32 ESP32 QEMU test: a UAS/registrar service and
+# the separate registrar query (platforms/qemu).
+add_executable(usipy_sip_hostd "usipy_sip_hostd.c")
+add_executable(usipy_registrar_query "usipy_registrar_query.c")
 add_subdirectory(../../src microsippy)
 target_include_directories(usipy_test PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../../src
@@ -75,6 +79,16 @@ target_link_libraries(usipy_register_cli PRIVATE
 target_link_libraries(ua_cli PRIVATE
   microsippy
 )
+target_include_directories(usipy_sip_hostd PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+  ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(usipy_sip_hostd PRIVATE
+  microsippy
+)
+target_link_libraries(usipy_registrar_query PRIVATE
+  ${CMAKE_THREAD_LIBS_INIT}
+)
 
 set(POSIX_TARGETS
   microsippy
@@ -84,6 +98,8 @@ set(POSIX_TARGETS
   usipy_test_registrar
   usipy_register_cli
   ua_cli
+  usipy_sip_hostd
+  usipy_registrar_query
 )
 
 if (USIPY_FUZZ)
